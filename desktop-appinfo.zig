@@ -127,7 +127,7 @@ pub const App = struct {
         if (self.terminal) {
             const wrapped = try gpa.alloc([]u8, args.len + 2);
             errdefer gpa.free(wrapped);
-            wrapped[0] = try gpa.dupe(u8, "ghostty");
+            wrapped[0] = try gpa.dupe(u8, "terminal");
             errdefer gpa.free(wrapped[0]);
             wrapped[1] = try gpa.dupe(u8, "-e");
             @memcpy(wrapped[2..], args);
