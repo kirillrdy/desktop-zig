@@ -359,6 +359,7 @@ pub fn release(self: *Launcher, part: Part, x: f64, y: f64) void {
     self.redraw();
 }
 pub fn motion(self: *Launcher, part: Part, x: f64, y: f64) void {
+    const before = .{ self.hover, self.arrow_hover, self.search_hover };
     self.search_hover = part == .search;
     self.arrow_hover = if (part == .grid and !self.searchMode()) view.hitPageArrow(self.geometry, self.page, self.pageCount(), x, y) else null;
     if (self.search_input.?.dragging) {
@@ -372,7 +373,7 @@ pub fn motion(self: *Launcher, part: Part, x: f64, y: f64) void {
             self.hover = if (index < self.visible.items.len) index else null;
         }
     } else self.hover = null;
-    self.redraw();
+    if (self.search_input.?.dragging or !std.meta.eql(before, .{ self.hover, self.arrow_hover, self.search_hover })) self.redraw();
 }
 pub fn scroll(self: *Launcher, amount: f64) void {
     if (self.searchMode()) return;

@@ -1386,12 +1386,16 @@ const Layer = struct {
         const ox: f64 = @floatFromInt(self.rect.x - self.output.x);
         const oy: f64 = @floatFromInt(self.rect.y - self.output.y);
         for (self.previews.items) |preview| {
-            const toplevel = comp.findWindow(preview.id.slice()) orelse continue;
             const v = preview.values;
             const dest_x = (ox + v[0]) * s;
             const dest_y = (oy + v[1]) * s;
             const dest_w = v[2] * s;
             const dest_h = v[3] * s;
+            if (preview.kind != .window) {
+                comp.drawBackdrop(renderer, preview, .{ .x = dest_x, .y = dest_y, .width = dest_w, .height = dest_h }, s);
+                continue;
+            }
+            const toplevel = comp.findWindow(preview.id.slice()) orelse continue;
             const clip: Gpu.Clip = .{
                 .x = @intFromFloat(@floor((ox + v[4]) * s)),
                 .y = @intFromFloat(@floor((oy + v[5]) * s)),
@@ -1752,7 +1756,7 @@ pub const Output = struct {
             const overlaps = root.x < area.x + area.width and root.y < area.y + area.height and root.x +| w > area.x and root.y +| h > area.y;
             if (overlaps or root.surface.entered == self) flushTree(root.surface, time);
             if (root.surface.layer) |layer| if (layer.output == self) for (layer.previews.items) |preview| {
-                if (self.comp.findWindow(preview.id.slice())) |toplevel| if (toplevel.xdg) |xdg| if (xdg.surface) |surface| flushTree(surface, time);
+                if (preview.kind == .window) if (self.comp.findWindow(preview.id.slice())) |toplevel| if (toplevel.xdg) |xdg| if (xdg.surface) |surface| flushTree(surface, time);
             };
         }
         if (self.comp.drag) |drag| if (drag.icon) |icon| if (self.contains(self.comp.seat.pointer_x, self.comp.seat.pointer_y)) flushTree(icon, time);
@@ -1771,21 +1775,7 @@ pub const Output = struct {
             };
             if (self.comp.wallpaper_texture) |texture| {
                 const rect: Gpu.Rect = .{ .x = 0, .y = 0, .width = @floatFromInt(self.width), .height = @floatFromInt(self.height) };
-                var uv: Gpu.UvMap = Gpu.UvMap.identity;
-                if (image.width != 0 and image.height != 0 and self.width != 0 and self.height != 0) {
-                    const sw: f64 = @floatFromInt(image.width);
-                    const sh: f64 = @floatFromInt(image.height);
-                    const dw: f64 = @floatFromInt(self.width);
-                    const dh: f64 = @floatFromInt(self.height);
-                    if (sw * dh > dw * sh) {
-                        const du: f32 = @floatCast((dw * sh) / (sw * dh));
-                        uv = .{ .origin = .{ (1.0 - du) * 0.5, 0 }, .x = .{ du, 0 }, .y = .{ 0, 1 } };
-                    } else {
-                        const dv: f32 = @floatCast((sw * dh) / (dw * sh));
-                        uv = .{ .origin = .{ 0, (1.0 - dv) * 0.5 }, .x = .{ 1, 0 }, .y = .{ 0, dv } };
-                    }
-                }
-                renderer.drawMapped(texture, rect, uv, null, 1, true);
+                renderer.drawMapped(texture, rect, coverUv(image, rect.width, rect.height), null, 1, true);
             }
         };
         var roots: [256]Root = undefined;
@@ -1855,6 +1845,19 @@ fn shmLayout(format: u32) ?struct { bytes: usize, opaque_pixels: bool } {
         0x36314752 => .{ .bytes = 2, .opaque_pixels = true },
         else => null,
     };
+}
+
+/// The part of the image that fills width by height without distortion.
+fn coverUv(image: Image, dw: f64, dh: f64) Gpu.UvMap {
+    if (image.width == 0 or image.height == 0 or dw <= 0 or dh <= 0) return Gpu.UvMap.identity;
+    const sw: f64 = @floatFromInt(image.width);
+    const sh: f64 = @floatFromInt(image.height);
+    if (sw * dh > dw * sh) {
+        const du: f32 = @floatCast((dw * sh) / (sw * dh));
+        return .{ .origin = .{ (1.0 - du) * 0.5, 0 }, .x = .{ du, 0 }, .y = .{ 0, 1 } };
+    }
+    const dv: f32 = @floatCast((sw * dh) / (dw * sh));
+    return .{ .origin = .{ 0, (1.0 - dv) * 0.5 }, .x = .{ 1, 0 }, .y = .{ 0, dv } };
 }
 
 fn unionClip(a: Gpu.Clip, b: Gpu.Clip) Gpu.Clip {
@@ -2666,7 +2669,11 @@ const CopyFrame = struct {
     }
 };
 
+/// One entry of the scene drawn beneath a shell surface: a live window, or a part of the overview's backdrop.
 pub const Preview = struct {
+    kind: enum { window, backdrop, card, thumbnail } = .window,
+    radius: f64 = 0,
+    shadow: bool = false,
     id: mainloop.Text(128) = .{},
     values: [9]f64 = @splat(0),
 
@@ -3177,6 +3184,7 @@ const Compositor = struct {
     background: u32 = 0xff303030,
     wallpaper: ?Image = null,
     wallpaper_texture: ?*Gpu.Texture = null,
+    backdrop_texture: ?*Gpu.Texture = null,
 
     fn init(self: *Compositor, mode: Mode) !void {
         self.seat = .{ .comp = self };
@@ -3238,6 +3246,8 @@ const Compositor = struct {
         if (self.renderer) |renderer| {
             if (self.wallpaper_texture) |texture| renderer.release(texture);
             self.wallpaper_texture = null;
+            if (self.backdrop_texture) |texture| renderer.release(texture);
+            self.backdrop_texture = null;
             for (self.outputs.items) |output| {
                 if (output.capture_target) |target| target.destroy();
                 output.capture_target = null;
@@ -4056,6 +4066,35 @@ const Compositor = struct {
         self.updateKeyboardFocus();
         self.scheduleRepaint();
         return true;
+    }
+
+    fn drawBackdrop(self: *Compositor, renderer: *Gpu.Renderer, preview: Preview, rect: Gpu.Rect, scale: f64) void {
+        const colors = [_]u32{ 0xff222226, 0xff46464e, 0xff043c87 };
+        if (self.backdrop_texture == null) if (renderer.createTexture()) |created| {
+            renderer.upload(created, &colors, colors.len, 1);
+            self.backdrop_texture = created;
+        };
+        const palette = self.backdrop_texture orelse return;
+        const color: f32 = switch (preview.kind) {
+            .backdrop => 0,
+            .thumbnail => 1,
+            .card => 2,
+            .window => return,
+        };
+        const solid: Gpu.UvMap = .{ .origin = .{ (color + 0.5) / @as(f32, colors.len), 0.5 }, .x = .{ 0, 0 }, .y = .{ 0, 0 } };
+        const opacity: f32 = @floatCast(preview.values[8]);
+        if (preview.kind == .backdrop) return renderer.drawMapped(palette, rect, solid, null, opacity, true);
+        const radius = @min(preview.radius * scale, @min(rect.width, rect.height) / 2);
+        if (preview.shadow) {
+            const reach = 20 * scale;
+            const box: Gpu.Rect = .{ .x = rect.x, .y = rect.y + 4 * scale, .width = rect.width, .height = rect.height };
+            const quad: Gpu.Rect = .{ .x = box.x - reach, .y = box.y - reach, .width = box.width + 2 * reach, .height = box.height + 2 * reach };
+            renderer.drawShaped(palette, quad, solid, null, 0.2 * opacity, true, .{ .box = box, .radius = radius, .falloff = .{ -2.4 * scale, reach } });
+        }
+        const shape: Gpu.Shape = .{ .box = rect, .radius = radius };
+        if (preview.kind == .card) if (self.wallpaper) |image| if (self.wallpaper_texture) |texture|
+            return renderer.drawShaped(texture, rect, coverUv(image, rect.width, rect.height), null, opacity, true, shape);
+        renderer.drawShaped(palette, rect, solid, null, opacity, true, shape);
     }
 
     fn setWallpaper(self: *Compositor, path: []const u8) bool {

@@ -440,7 +440,6 @@ pub const Options = struct {
     min_height: i32 = 120,
     clear_buffer: bool = true,
     fully_opaque: bool = false,
-    defer_flush: bool = false,
 };
 pub const Pixels = raster.Buffer;
 pub const PixelPaint = *const fn (?*anyopaque, Pixels) void;
@@ -486,7 +485,6 @@ pub const Surface = struct {
     next_frame: ?*const fn (?*anyopaque, *Surface, u32) bool = null,
     frame_callback: ?wl.wl_callback = null,
     render_scale: ?*const fn (?*anyopaque, *Surface) u32 = null,
-    ready: ?*const fn (?*anyopaque, *Surface) bool = null,
     buffer_scale: u32 = 1,
     pending_width: u32 = 0,
     pending_height: u32 = 0,
@@ -649,7 +647,6 @@ pub const Surface = struct {
     }
     fn render(self: *Surface) !void {
         if (!self.pending or !self.configured or self.client.failed or self.frame_callback != null or self.rendering) return;
-        if (self.ready) |ready| if (!ready(self.data, self)) return;
         self.rendering = true;
         defer self.rendering = false;
         const scale = if (self.render_scale) |choose| choose(self.data, self) else self.output.scale;
@@ -706,7 +703,7 @@ pub const Surface = struct {
         buffer.busy = true;
         self.pending = false;
         surface.commit();
-        if (!self.options.defer_flush) self.client.flush();
+        self.client.flush();
     }
     fn frameDone(self: *Surface, _: wl.wl_callback, event: wl.wl_callback.Event) void {
         self.frame_callback = null;

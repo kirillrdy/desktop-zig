@@ -95,6 +95,9 @@ pub const UvMap = struct {
     pub const identity: UvMap = .{};
 };
 
+/// A rounded box in scene pixels: the quad is cut to it, or fades out across `falloff` as its shadow.
+pub const Shape = struct { box: Rect, radius: f64, falloff: [2]f64 = .{ 0, 0 } };
+
 const Constants = extern struct {
     rect: [4]f32,
     out_x: [4]f32,
@@ -105,6 +108,9 @@ const Constants = extern struct {
     uv_y: [2]f32,
     opacity: f32,
     opaque_alpha: f32,
+    falloff: [2]f32,
+    box: [4]f32,
+    radius: f32,
 };
 
 /// The Vulkan functions: from the loader, opened when the first renderer starts, or linked in by
@@ -1315,13 +1321,17 @@ pub const Renderer = struct {
     }
 
     pub fn drawMapped(self: *Renderer, texture: *Texture, rect: Rect, uv: UvMap, clip: ?Clip, opacity: f32, opaque_alpha: bool) void {
+        self.drawShaped(texture, rect, uv, clip, opacity, opaque_alpha, null);
+    }
+
+    pub fn drawShaped(self: *Renderer, texture: *Texture, rect: Rect, uv: UvMap, clip: ?Clip, opacity: f32, opaque_alpha: bool, shape: ?Shape) void {
         if (!self.rendering) return;
         const frame = self.current orelse return;
         const box = self.bufferBox(clip) orelse return;
         const image = self.use(frame, texture) orelse return;
         if (image.set == null) return;
         const command = frame.draw;
-        const pipeline = self.pipelines[if (!opaque_alpha or opacity < 1.0) 0 else 1];
+        const pipeline = self.pipelines[if (!opaque_alpha or opacity < 1.0 or shape != null) 0 else 1];
         if (pipeline != self.pipeline) {
             api.vkCmdBindPipeline(command, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             self.pipeline = pipeline;
@@ -1329,6 +1339,7 @@ pub const Renderer = struct {
         api.vkCmdSetScissor(command, 0, 1, &box);
         api.vkCmdBindDescriptorSets(command, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 0, 1, &image.set, 0, null);
         const m = self.transform;
+        const cut: Shape = shape orelse .{ .box = .{ .x = 0, .y = 0, .width = 0, .height = 0 }, .radius = 0 };
         const constants: Constants = .{
             .rect = .{ @floatCast(rect.x), @floatCast(rect.y), @floatCast(rect.width), @floatCast(rect.height) },
             .out_x = .{ m[0], m[1], m[2], 0 },
@@ -1339,6 +1350,9 @@ pub const Renderer = struct {
             .uv_y = uv.y,
             .opacity = opacity,
             .opaque_alpha = if (opaque_alpha) 1 else 0,
+            .falloff = .{ @floatCast(cut.falloff[0]), @floatCast(cut.falloff[1]) },
+            .box = .{ @floatCast(cut.box.x), @floatCast(cut.box.y), @floatCast(cut.box.width), @floatCast(cut.box.height) },
+            .radius = @floatCast(cut.radius),
         };
         api.vkCmdPushConstants(command, self.pipeline_layout, vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT, 0, @sizeOf(Constants), &constants);
         api.vkCmdDraw(command, 4, 1, 0, 0);
@@ -1667,6 +1681,30 @@ test "offscreen targets draw and read back without a GPU" {
     var back: [4]u32 = undefined;
     try std.testing.expect(renderer.readTexture(texture, 2, 2, &back));
     try std.testing.expectEqualSlices(u32, &square, &back);
+}
+
+test "a shape rounds a quad and fades its shadow" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const renderer = try Renderer.init(std.testing.allocator, std.testing.io, null);
+    defer renderer.deinit();
+    const target = try renderer.createOffscreen(64, 64);
+    defer target.destroy();
+    try std.testing.expect(renderer.begin(target, 0xffffffff, null, 0));
+    const texture = renderer.createTexture() orelse return error.OutOfMemory;
+    defer renderer.release(texture);
+    renderer.upload(texture, &.{0xffff0000}, 1, 1);
+    const box: Rect = .{ .x = 16, .y = 16, .width = 32, .height = 32 };
+    renderer.drawShaped(texture, .{ .x = 0, .y = 0, .width = 64, .height = 64 }, UvMap.identity, null, 1, true, .{ .box = box, .radius = 8, .falloff = .{ 0, 10 } });
+    renderer.drawShaped(texture, box, UvMap.identity, null, 1, true, .{ .box = box, .radius = 8 });
+    var pixels: [64 * 64]u32 = undefined;
+    try std.testing.expect(renderer.readFrame(64, 64, &pixels));
+    try std.testing.expectEqual(@as(u32, 0xffff0000), pixels[32 * 64 + 32]);
+    try std.testing.expectEqual(@as(u32, 0xffff0000), pixels[32 * 64 + 16]);
+    try std.testing.expect(pixels[16 * 64 + 16] & 0xff0000 != 0xff0000);
+    const near = pixels[32 * 64 + 14] & 0xff;
+    const far = pixels[32 * 64 + 9] & 0xff;
+    try std.testing.expect(near < far and far < 0xff);
+    try std.testing.expectEqual(@as(u32, 0xffffffff), pixels[32 * 64 + 2]);
 }
 
 test "integration: Vulkan draws into scanout buffers on every GPU" {

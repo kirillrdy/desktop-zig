@@ -204,8 +204,6 @@ fn segmentDistance(p: Point, start: Point, end: Point) f64 {
     return length(p.x - start.x - t * dx, p.y - start.y - t * dy);
 }
 
-const Rounded = struct { rect: Rect, radius: f64 };
-
 fn blend(dest: *u32, color: Color, solid: u32, coverage: f64) void {
     if (coverage > 0) dest.* = over(dest.*, if (coverage >= 1) solid else colorPixel(color, coverage));
 }
@@ -242,10 +240,10 @@ pub const Canvas = struct {
         const x0, const y0, const x1, const y1 = self.clip(bounds);
         if (shapes.len == 1) switch (shapes[0]) {
             .polygon => |pts| if (pts.len <= 256) return self.drawPolygon(pts, color, solid, x0, y0, x1, y1),
-            .rounded => |r| return self.drawRoundedRect(r, @min(r.width, r.height) / 2, color, solid, x0, y0, x1, y1, null),
-            .rounded_rect => |v| return self.drawRoundedRect(v.rect, v.radius, color, solid, x0, y0, x1, y1, null),
+            .rounded => |r| return self.drawRoundedRect(r, @min(r.width, r.height) / 2, color, solid, x0, y0, x1, y1),
+            .rounded_rect => |v| return self.drawRoundedRect(v.rect, v.radius, color, solid, x0, y0, x1, y1),
             .circle => |v| {
-                self.drawRoundedRect(.{ .x = v.center.x - v.radius, .y = v.center.y - v.radius, .width = 2 * v.radius, .height = 2 * v.radius }, v.radius, color, solid, x0, y0, x1, y1, null);
+                self.drawRoundedRect(.{ .x = v.center.x - v.radius, .y = v.center.y - v.radius, .width = 2 * v.radius, .height = 2 * v.radius }, v.radius, color, solid, x0, y0, x1, y1);
                 return;
             },
             .rounded_stroke => |v| return self.drawRoundedStroke(v.rect, v.radius, v.width, color, solid, x0, y0, x1, y1),
@@ -260,34 +258,18 @@ pub const Canvas = struct {
         };
     }
 
-    pub fn drawRoundedExcluded(self: Canvas, rect: Rect, requested_radius: f64, color: Color, occlude: Rounded) void {
-        if (color.alpha <= 0 or rect.width <= 0 or rect.height <= 0) return;
-        const solid = colorPixel(color, 1);
-        if (solid == 0) return;
-        const x0, const y0, const x1, const y1 = self.clip(rect);
-        self.drawRoundedRect(rect, requested_radius, color, solid, x0, y0, x1, y1, occlude);
-    }
-
-    fn drawRoundedRect(self: Canvas, rect: Rect, requested_radius: f64, color: Color, solid: u32, x0: usize, y0: usize, x1: usize, y1: usize, occlude: ?Rounded) void {
+    fn drawRoundedRect(self: Canvas, rect: Rect, requested_radius: f64, color: Color, solid: u32, x0: usize, y0: usize, x1: usize, y1: usize) void {
         const rad = @max(0, @min(requested_radius, @min(rect.width, rect.height) / 2));
         const margin = 0.5 / self.scale;
         const cx = rect.x + rect.width / 2;
         const cy = rect.y + rect.height / 2;
         const half_w = rect.width / 2;
         const half_h = rect.height / 2;
-        const occ_rad = if (occlude) |o| @max(0, @min(o.radius, @min(o.rect.width, o.rect.height) / 2)) else 0;
         for (y0..y1) |y| {
             const py = (@as(f64, @floatFromInt(y)) + 0.5) / self.scale - self.origin.y;
             const span = roundedScanlineSpan(cx, cy, half_w, half_h, rad, margin, py, self.origin.x, self.scale, x0, x1) orelse continue;
             const row = self.target.pixels[y * self.target.width ..];
-            var hole_x0 = span.inner_x1;
-            var hole_x1 = span.inner_x1;
-            if (occlude) |o| if (roundedScanlineSpan(o.rect.x + o.rect.width / 2, o.rect.y + o.rect.height / 2, o.rect.width / 2, o.rect.height / 2, occ_rad, margin, py, self.origin.x, self.scale, span.inner_x0, span.inner_x1)) |hole| if (hole.inner_x1 > hole.inner_x0) {
-                hole_x0 = hole.inner_x0;
-                hole_x1 = hole.inner_x1;
-            };
-            vec.overSolid(row[span.inner_x0..hole_x0], solid);
-            vec.overSolid(row[hole_x1..span.inner_x1], solid);
+            vec.overSolid(row[span.inner_x0..span.inner_x1], solid);
             for ([_][2]usize{ .{ span.outer_x0, span.inner_x0 }, .{ span.inner_x1, span.outer_x1 } }) |edge| for (edge[0]..edge[1]) |x| {
                 const px = (@as(f64, @floatFromInt(x)) + 0.5) / self.scale - self.origin.x;
                 const cov = std.math.clamp(0.5 - roundedDistance(rect, rad, .{ .x = px, .y = py }) * self.scale, 0, 1);

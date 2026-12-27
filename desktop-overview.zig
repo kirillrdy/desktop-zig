@@ -13,6 +13,7 @@ const keyboard = @import("desktop-xkb.zig");
 const mainloop = @import("desktop-loop");
 const Resources = @import("desktop-resources.zig").Resources;
 const Desk = @import("desktop-compositor.zig").Desk;
+const Preview = @import("desktop-compositor.zig").Preview;
 const Rect = raster.Rect;
 const Part = enum { search, grid, stage, strip, dash, tooltip };
 const Pointer = struct { x: f64, y: f64, button: u32 = 1 };
@@ -34,7 +35,6 @@ pub const Overview = struct {
     native: *wire.Client,
     listener: wire.Listener = undefined,
     surface: ?*wire.Surface,
-    background: ?*wire.Surface = null,
     painting_background: bool = false,
     strip: apps.Region = .{ .y = 100, .width = 1728, .height = 64 },
     stage: apps.Region = .{ .y = 172, .width = 1728, .height = 775 },
@@ -52,13 +52,12 @@ pub const Overview = struct {
     repaint_source: u32 = 0,
     dash_view: native_dash.View,
     tooltip_timer: u32 = 0,
-    wallpaper: ?Image,
     timer: u32 = 0,
     apps_mode: bool = false,
     selected: usize = 0,
     window_paints: std.ArrayList(WindowPaint) = .empty,
     desk: *Desk,
-    previews: std.ArrayList(@import("desktop-compositor.zig").Preview) = .empty,
+    previews: std.ArrayList(Preview) = .empty,
     picker_layout: picker.Layout = .{},
     caption_mask: ?text.Mask = null,
     caption_title: ?[]u8 = null,
@@ -81,14 +80,12 @@ pub const Overview = struct {
     workspace_rect: Rect = .{},
     monitor: raster.IntRect = .{ .x = 0, .y = 0, .width = 1728, .height = 1080 },
 
-    fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, path: []const u8) *Overview {
+    fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources) *Overview {
         const self = allocator.create(Overview) catch |err| oom(err);
         const native = wire.Client.acquire(allocator, io, environ, loop) catch @panic("native overview connection");
         if (native.outputs.items.len == 0) @panic("overview needs an output");
-        const wallpaper = decode.file(allocator, io, path, null);
-        self.* = .{ .allocator = allocator, .resources = resources, .dash_view = .{ .allocator = allocator, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(allocator, io, environ, loop, resources), .native = native, .surface = null, .wallpaper = wallpaper, .desk = loop.getShared(Desk, Desk.key).? };
+        self.* = .{ .allocator = allocator, .resources = resources, .dash_view = .{ .allocator = allocator, .resources = resources, .renderer = .{ .resources = resources } }, .launcher = apps.Launcher.init(allocator, io, environ, loop, resources), .native = native, .surface = null, .desk = loop.getShared(Desk, Desk.key).? };
         self.surface = self.createSurface(native.outputs.items[0]) catch |err| oom(err);
-        self.background = self.createBackground(native.outputs.items[0]) catch |err| oom(err);
         self.launcher.bind();
         self.launcher.search_input.?.client = native;
         self.launcher.overview = self;
@@ -107,14 +104,12 @@ pub const Overview = struct {
         self.native.unsubscribe(&self.listener);
         self.launcher.deinit();
         if (self.surface) |surface| surface.destroy();
-        if (self.background) |surface| surface.destroy();
         self.native.release();
         self.dash_view.deinit();
         self.window_paints.deinit(self.allocator);
         self.previews.deinit(self.allocator);
         self.picker_layout.deinit(self.allocator);
         self.clearCaption();
-        if (self.wallpaper) |image| self.allocator.free(image.pixels);
         self.allocator.destroy(self);
     }
     fn clearCaption(self: *Overview) void {
@@ -189,10 +184,6 @@ pub const Overview = struct {
         self.launcher.visible_window = true;
         self.updateMode();
         self.focusPart(.stage);
-        if (self.background) |background| {
-            background.output = self.surface.?.output;
-            background.show() catch |err| std.log.err("overview background: {s}", .{@errorName(err)});
-        }
         self.surface.?.show() catch |err| std.log.err("overview: {s}", .{@errorName(err)});
     }
     pub fn updateMode(self: *Overview) void {
@@ -332,7 +323,6 @@ pub const Overview = struct {
         self.native.loop.cancel(&self.repaint_source);
         self.desk.clearPreviews(.overview);
         if (self.surface) |surface| surface.hide();
-        if (self.background) |background| background.hide();
     }
     pub fn activateRunning(self: *Overview, app: *appinfo.App) bool {
         const client = self.client orelse return false;
@@ -524,10 +514,11 @@ pub const Overview = struct {
         return best;
     }
     fn motion(self: *Overview, event: Pointer) void {
+        const before = .{ self.hover, self.close_hover };
         self.hover = self.hit(event.x, event.y);
         self.close_hover = if (self.hover) |i| closeHit(self.client.?.windows.items[i].target, event.x, event.y) else false;
         if (self.drag != null and !self.close_pressed and (@abs(event.x - self.drag_x) > 8 or @abs(event.y - self.drag_y) > 8)) self.dragging = true;
-        self.redrawSelf();
+        if (!std.meta.eql(before, .{ self.hover, self.close_hover })) self.redrawSelf();
     }
 
     fn press(self: *Overview, event: Pointer) void {
@@ -593,24 +584,8 @@ pub const Overview = struct {
         surface.close = mainloop.erase(closed);
         surface.next_frame = mainloop.erase(nextFrame);
         surface.render_scale = mainloop.erase(renderScale);
-        surface.ready = mainloop.erase(surfaceReady);
         surface.input = .{ .symbol = mainloop.erase(symbol), .text = mainloop.erase(inputText), .motion = mainloop.erase(inputMotion), .button = mainloop.erase(inputButton), .scroll = mainloop.erase(inputScroll), .leave = mainloop.erase(inputLeave), .focus = mainloop.erase(inputFocus) };
         return surface;
-    }
-    fn createBackground(self: *Overview, output: *wire.Output) !*wire.Surface {
-        const surface = try wire.Surface.createPixels(output, .{ .namespace = "desktop-overview-background", .layer = 2, .anchors = wire.top | wire.bottom | wire.left | wire.right, .exclusive_zone = -1, .clear_buffer = false, .fully_opaque = true, .defer_flush = true }, mainloop.erase(paintBackground), self);
-        surface.render_scale = mainloop.erase(renderScale);
-        surface.ready = mainloop.erase(backgroundReady);
-        return surface;
-    }
-    fn surfaceReady(self: *Overview, _: *wire.Surface) bool {
-        const background = self.background orelse return true;
-        return background.configured or background.role == null;
-    }
-    fn backgroundReady(self: *Overview, _: *wire.Surface) bool {
-        if (self.painting) return true;
-        self.redrawSelf();
-        return false;
     }
     fn nextFrame(self: *Overview, surface: *wire.Surface, _: u32) bool {
         if (self.launcher.visible_window and !self.transition.shown and self.progress == 0) {
@@ -626,7 +601,6 @@ pub const Overview = struct {
     }
     fn outputAdded(self: *Overview, output: *wire.Output) void {
         if (self.surface == null) self.surface = self.createSurface(output) catch null;
-        if (self.background == null) self.background = self.createBackground(output) catch null;
     }
     fn outputRemoved(self: *Overview, output: *wire.Output) void {
         const surface = self.surface orelse return;
@@ -636,11 +610,9 @@ pub const Overview = struct {
         self.launcher.hide();
         for (self.native.outputs.items) |candidate| if (candidate != output) {
             surface.output = candidate;
-            if (self.background) |background| background.output = candidate;
             return;
         };
         self.surface = null;
-        self.background = null;
     }
     fn closed(self: *Overview) void {
         self.launcher.hide();
@@ -715,6 +687,7 @@ pub const Overview = struct {
             self.launcher.search_hover = false;
             self.hover = null;
             self.close_hover = false;
+            self.redrawSelf();
         }
         self.pointer_part = current;
         const region = self.partRegion(current);
@@ -734,7 +707,6 @@ pub const Overview = struct {
             .grid => apps.motion(&self.launcher, .grid, event.x, event.y),
             else => {},
         }
-        self.redrawSelf();
     }
     fn inputButton(self: *Overview, _: *wire.Surface, code: u32, down: bool, x: f64, y: f64) void {
         if (!self.transition.shown) return;
@@ -829,12 +801,15 @@ pub const Overview = struct {
         self.layoutRegions(width, height);
         self.previews.clearRetainingCapacity();
         defer self.desk.setPreviews(.overview, self.previews.items);
-        if (self.background) |background| background.redraw();
         @memset(target.pixels, 0);
-        if (self.launcher.searchText().len == 0) {
-            self.paintStage(.{ .target = target, .scale = @floatFromInt(scale), .origin = .{ .x = 0, .y = self.stage.y } }, @floatFromInt(width), @floatFromInt(self.stage.height));
-        }
         const opacity = animation.controlsOpacity(self.progress);
+        self.emitBackdrop(.backdrop, .{ .x = 0, .y = 0, .width = @floatFromInt(width), .height = @floatFromInt(height) }, 0, false, 1);
+        const stage: raster.Canvas = .{ .target = target, .scale = @floatFromInt(scale), .origin = .{ .x = 0, .y = self.stage.y } };
+        for ([_]bool{ true, false }) |backdrop| {
+            self.painting_background = backdrop;
+            if (self.launcher.searchText().len == 0) self.paintStage(stage, @floatFromInt(width), @floatFromInt(self.stage.height));
+            if (backdrop and self.strip.width > 0 and self.strip.height > 0) self.paintStrip(stage, @floatFromInt(width));
+        }
         apps.paintRegionOpacity(self.allocator, target, scale, self.search, .{ &self.launcher, apps.Part.search }, apps.paintPart, opacity);
         if (self.strip.width > 0 and self.strip.height > 0) {
             apps.paintRegionInPlace(self.allocator, target, scale, self.strip, .{ self, Part.strip }, paintPart);
@@ -846,20 +821,13 @@ pub const Overview = struct {
         if (self.tooltip_visible) apps.paintRegionOpacity(self.allocator, target, scale, self.tooltip, .{ self, Part.tooltip }, paintPart, opacity);
         if (status > 0) apps.paintRegionOpacity(self.allocator, target, scale, .{ .y = @floatFromInt(height -| (footer + status)), .width = width, .height = status }, .{ &self.launcher, apps.Part.message }, apps.paintPart, opacity);
     }
-    fn paintBackground(self: *Overview, target: wire.Pixels) void {
-        self.painting_background = true;
-        defer self.painting_background = false;
-        const scale = self.background.?.buffer_scale;
-        const width = target.width / scale;
-        const height = target.height / scale;
-        self.layoutRegions(width, height);
-        @memset(target.pixels, 0xff222226);
-        if (self.launcher.searchText().len == 0) self.paintStage(.{ .target = target, .scale = @floatFromInt(scale), .origin = .{ .x = 0, .y = self.stage.y } }, @floatFromInt(width), @floatFromInt(self.stage.height));
-        apps.paintRegionOpacity(self.allocator, target, scale, self.strip, .{ self, Part.strip }, paintPart, animation.controlsOpacity(self.progress));
+    fn emitBackdrop(self: *Overview, kind: @FieldType(Preview, "kind"), rect: Rect, radius: f64, shadow: bool, opacity: f64) void {
+        if (rect.width <= 0 or rect.height <= 0 or opacity <= 0) return;
+        self.previews.append(self.allocator, .{ .kind = kind, .radius = radius, .shadow = shadow, .values = .{ rect.x, rect.y, rect.width, rect.height, rect.x, rect.y, rect.width, rect.height, opacity } }) catch |err| oom(err);
     }
     fn emitPreview(self: *Overview, window: *Window, rect: Rect, clip: Rect, origin_x: f64, origin_y: f64, opacity: f64) void {
         const values = [_]f64{ rect.x + origin_x, rect.y + origin_y, rect.width, rect.height, clip.x + origin_x, clip.y + origin_y, clip.width, clip.height, opacity };
-        const preview = @import("desktop-compositor.zig").Preview.init(window.id, values) orelse return;
+        const preview = Preview.init(window.id, values) orelse return;
         self.previews.append(self.allocator, preview) catch |err| oom(err);
     }
     fn emitWorkspacePreviews(self: *Overview, windows: []const *Window, workspace: usize, card: Rect, origin_x: f64, origin_y: f64) void {
@@ -898,7 +866,7 @@ pub const Overview = struct {
             const x = geom.left + @as(f64, @floatFromInt(i)) * geom.step;
             const rect = Rect{ .x = x, .y = 6, .width = geom.thumb_w, .height = geom.thumb_h };
             if (self.painting_background) {
-                canvas.draw(&.{rect.shape(4)}, raster.Color.rgb(0x46464e, 1));
+                self.emitBackdrop(.thumbnail, .{ .x = rect.x + self.strip.x, .y = rect.y + self.strip.y, .width = rect.width, .height = rect.height }, 4, false, animation.controlsOpacity(self.progress));
                 continue;
             }
             self.emitWorkspacePreviews(client.windows.items, i, rect, self.strip.x, self.strip.y);
@@ -956,7 +924,6 @@ pub const Overview = struct {
         const ease = self.progress;
         const position = self.workspacePosition();
         const moving = self.animating or position != @as(f64, @floatFromInt(self.workspace_target));
-        const animated = moving or !self.transition.shown;
         self.animating = moving;
         const work_w: f64 = @floatFromInt(self.monitor.width);
         const work_h: f64 = @floatFromInt(@max(1, self.monitor.height - 32));
@@ -966,8 +933,10 @@ pub const Overview = struct {
                 const bg = layout.cardRect(i, position);
                 if (bg.x > width or bg.x + bg.width < 0) continue;
                 const radius = @max(10.0, 30.0 * (bg.height / @max(1.0, work_h * 0.74)));
-                if (self.painting_background) view.workspaceCard(canvas, bg, self.wallpaper, radius, true, animated);
-                if (self.painting_background) continue;
+                if (self.painting_background) {
+                    self.emitBackdrop(.card, .{ .x = bg.x, .y = bg.y + self.stage.y, .width = bg.width, .height = bg.height }, radius, true, 1);
+                    continue;
+                }
                 self.emitWorkspacePreviews(client.windows.items, i, bg, 0, self.stage.y);
                 view.roundedMask(canvas, bg, radius, true, 1);
             }
@@ -992,7 +961,7 @@ pub const Overview = struct {
             if (background.x > width or background.x + background.width < 0) continue;
             if (self.painting_background) {
                 const clamped = std.math.clamp(ease, 0, 1);
-                view.workspaceCard(canvas, background, self.wallpaper, 30 * clamped, clamped > 0, animated);
+                self.emitBackdrop(.card, .{ .x = background.x, .y = background.y + self.stage.y, .width = background.width, .height = background.height }, 30 * clamped, clamped > 0, 1);
                 continue;
             }
             self.drawWindows(canvas, client, @intCast(i), background, height, ratio, if (i == client.current) ease else 1, width);
@@ -1061,9 +1030,9 @@ fn matchesApp(app: []const u8, id: []const u8) bool {
     return std.mem.eql(u8, app, id) or (std.mem.endsWith(u8, id, ".desktop") and std.mem.eql(u8, app, id[0 .. id.len - 8]));
 }
 
-pub const State = struct { overview: ?*Overview = null, wallpaper: []const u8 };
+pub const State = struct { overview: ?*Overview = null };
 pub fn activate(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, state: *State) void {
-    if (state.overview == null) state.overview = Overview.create(allocator, io, environ, loop, resources, state.wallpaper);
+    if (state.overview == null) state.overview = Overview.create(allocator, io, environ, loop, resources);
     const self = state.overview.?;
     if (self.launcher.visible_window and self.transition.shown) self.launcher.hide() else self.present();
 }
@@ -1591,22 +1560,10 @@ const view = struct {
         };
     }
 
-    fn drawImage(canvas: Canvas, pixels: raster.Image, r: Rect, clip: Rect, clip_radius: f64, opacity: f64, animated: bool) void {
+    fn drawImage(canvas: Canvas, pixels: raster.Image, r: Rect, opacity: f64) void {
         if (opacity <= 0 or r.width <= 0 or r.height <= 0) return;
-        const pr = physRect(canvas, r);
-        const pc = physRect(canvas, clip);
         std.debug.assert(pixels.format == .argb);
-        const x0: i32 = @intFromFloat(@floor(pc.x));
-        const y0: i32 = @intFromFloat(@floor(pc.y));
-        const x1: i32 = @intFromFloat(@ceil(pc.x + pc.width));
-        const y1: i32 = @intFromFloat(@ceil(pc.y + pc.height));
-        raster.blitWithOptions(canvas.target, pixels, pr, .{
-            .clip = .{ .x = x0, .y = y0, .width = @intCast(@max(0, x1 - x0)), .height = @intCast(@max(0, y1 - y0)) },
-            .shape = if (clip_radius > 0) pc.shape(clip_radius * canvas.scale) else null,
-            .opacity = opacity,
-            .filter = if (animated) .bilinear else .good,
-            .extend = .pad,
-        }) catch {};
+        raster.blitWithOptions(canvas.target, pixels, physRect(canvas, r), .{ .opacity = opacity, .extend = .pad }) catch {};
     }
 
     pub fn roundedMask(canvas: Canvas, rect: Rect, radius: f64, shadow: bool, opacity: f64) void {
@@ -1704,16 +1661,12 @@ const view = struct {
         return .{ .items = result, .len = len };
     }
 
-    fn drawShadowRect(canvas: Canvas, r: Rect, corner_radius: f64, offset_y: f64, spread: f64, blur: f64, alpha: f64, occlude_inner: bool) void {
+    fn drawShadowRect(canvas: Canvas, r: Rect, corner_radius: f64, offset_y: f64, spread: f64, blur: f64, alpha: f64) void {
         if (alpha <= 0 or r.width <= 0 or r.height <= 0) return;
         const steps = shadowSteps(r, corner_radius, offset_y, spread, blur, alpha);
         for (steps.items[0..steps.len]) |step| {
             const shadow_color: raster.Color = .{ .red = 0, .green = 0, .blue = 0, .alpha = step.alpha };
-            if (occlude_inner) {
-                canvas.drawRoundedExcluded(step.rect, step.radius, shadow_color, .{ .rect = r, .radius = corner_radius });
-            } else {
-                canvas.draw(&.{step.rect.shape(step.radius)}, shadow_color);
-            }
+            canvas.draw(&.{step.rect.shape(step.radius)}, shadow_color);
         }
     }
 
@@ -1850,23 +1803,6 @@ const view = struct {
         };
     }
 
-    pub fn workspaceCard(canvas: Canvas, r: Rect, wallpaper: ?raster.Image, corner_radius: f64, shadow: bool, animated: bool) void {
-        if (shadow) drawShadowRect(canvas, r, corner_radius, 4, 4, 16, 0.2, true);
-        canvas.draw(&.{r.shape(corner_radius)}, .{ .red = 0.015, .green = 0.235, .blue = 0.53 });
-        if (wallpaper) |image| {
-            const iw: f64 = @floatFromInt(image.width);
-            const ih: f64 = @floatFromInt(image.height);
-            const scale = @max(r.width / iw, r.height / ih);
-            const wp_rect: Rect = .{
-                .x = r.x + (r.width - iw * scale) / 2,
-                .y = r.y + (r.height - ih * scale) / 2,
-                .width = iw * scale,
-                .height = ih * scale,
-            };
-            drawImage(canvas, image, wp_rect, r, corner_radius, 1, animated);
-        }
-    }
-
     pub fn window(canvas: Canvas, r: Rect, icon_image: ?Image, state: WindowState) void {
         const preview = previewRect(r, state.hovered, state.ease);
         if (icon_image) |icon| {
@@ -1874,13 +1810,13 @@ const view = struct {
             const icon_y = preview.y + preview.height - icon_size * icon_overlap;
             drawIconShadow(canvas, icon, icon_x, icon_y, icon_size, 0.4 * state.ease);
             const icon_rect: Rect = .{ .x = icon_x, .y = icon_y, .width = icon_size, .height = icon_size };
-            drawImage(canvas, icon, icon_rect, icon_rect, 0, state.ease, false);
+            drawImage(canvas, icon, icon_rect, state.ease);
         }
         if (state.hovered) {
             const close_r = closeButtonRect(preview);
             const close_cx = close_r.x + close_button_radius;
             const close_cy = close_r.y + close_button_radius;
-            drawShadowRect(canvas, close_r, close_button_radius, 2, 0, 4, 0.2 * state.ease, false);
+            drawShadowRect(canvas, close_r, close_button_radius, 2, 0, 4, 0.2 * state.ease);
             const fill_color: raster.Color = if (state.close_pressed)
                 .{ .red = 94.0 / 255.0, .green = 94.0 / 255.0, .blue = 105.0 / 255.0, .alpha = 0.98 * state.ease }
             else if (state.close_hovered)

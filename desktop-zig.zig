@@ -32,7 +32,7 @@ pub const Session = struct {
     inactivity: ?*idle.Service = null,
     critical: ?*battery.critical.Guard = null,
     media: osd.Server,
-    activities: overview.State = .{ .wallpaper = "" },
+    activities: overview.State = .{},
     screenshots: screenshot.Service,
     dialogs: settings.Service,
     data: collectors.Service = undefined,
@@ -48,7 +48,6 @@ pub const Session = struct {
         if (args.len != 1) return error.InvalidSessionArguments;
         if (linux.prctl(@backingInt(linux.PR.SET_DUMPABLE), 0, 0, 0, 0) != 0) return error.PrctlFailed;
         self.image = try self.allocator.dupe(u8, args[0]);
-        self.activities.wallpaper = self.image.?;
         const desk = self.loop.getShared(compositor.Desk, compositor.Desk.key) orelse return error.NoCompositorInProcess;
         if (!desk.call(.{ .set_wallpaper = self.image.? })) return error.InvalidImage;
         self.devices = try device_service.Service.create(self.allocator, self.io, self.environ, self.loop);

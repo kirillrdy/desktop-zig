@@ -11,11 +11,15 @@ layout(push_constant) uniform Draw {
     vec2 uv_y;
     float opacity;
     float opaque_alpha;
+    vec2 falloff;
+    vec4 box;
+    float radius;
 } draw;
 layout(location = 0) out vec2 uv;
+layout(location = 1) out vec2 pixel;
 void main() {
     vec2 position = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1);
-    vec2 pixel = draw.rect.xy + position * draw.rect.zw;
+    pixel = draw.rect.xy + position * draw.rect.zw;
     vec3 scene = vec3(pixel / draw.viewport, 1.0);
     vec2 shown = vec2(dot(draw.out_x.xyz, scene), dot(draw.out_y.xyz, scene));
     // Buffer row 0 is the top of the picture.
