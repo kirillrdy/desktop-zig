@@ -2,36 +2,35 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const vulkan_loader = b.option(bool, "vulkan-loader", "Load the system Vulkan loader at run time, which needs libc (default: true); without it, the package using this one supplies the Vulkan functions") orelse true;
     const desktop = b.createModule(.{
         .root_source_file = b.path("desktop-zig.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = true,
+        .link_libc = if (vulkan_loader) true else null,
     });
     const loop = b.createModule(.{ .root_source_file = b.path("desktop-loop.zig"), .target = target, .optimize = optimize });
     desktop.addImport("desktop-loop", loop);
-    const protocol_dir = requiredPath(b, "WAYLAND_PROTOCOLS_DIR");
-    const wlr_protocols = requiredPath(b, "WLR_PROTOCOLS_DIR");
-    const wayland_xml = requiredPath(b, "WAYLAND_XML");
+    const wayland_xml = sourceFile(b, "WAYLAND_XML", "wayland", "protocol/wayland.xml");
     const protocol_files = [_]std.Build.LazyPath{
-        .{ .cwd_relative = b.fmt("{s}/unstable/xdg-output/xdg-output-unstable-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/stable/xdg-shell/xdg-shell.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/stable/viewporter/viewporter.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/stable/linux-dmabuf/linux-dmabuf-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/staging/linux-drm-syncobj/linux-drm-syncobj-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/staging/fractional-scale/fractional-scale-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/unstable/wlr-layer-shell-unstable-v1.xml", .{wlr_protocols}) },
-        .{ .cwd_relative = b.fmt("{s}/unstable/wlr-data-control-unstable-v1.xml", .{wlr_protocols}) },
-        .{ .cwd_relative = b.fmt("{s}/staging/ext-image-capture-source/ext-image-capture-source-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/unstable/primary-selection/primary-selection-unstable-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/staging/single-pixel-buffer/single-pixel-buffer-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/staging/xdg-activation/xdg-activation-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/staging/cursor-shape/cursor-shape-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/unstable/wlr-virtual-pointer-unstable-v1.xml", .{wlr_protocols}) },
-        .{ .cwd_relative = b.fmt("{s}/unstable/idle-inhibit/idle-inhibit-unstable-v1.xml", .{protocol_dir}) },
-        .{ .cwd_relative = b.fmt("{s}/unstable/wlr-output-management-unstable-v1.xml", .{wlr_protocols}) },
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "unstable/xdg-output/xdg-output-unstable-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "stable/xdg-shell/xdg-shell.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "stable/viewporter/viewporter.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "stable/linux-dmabuf/linux-dmabuf-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "staging/linux-drm-syncobj/linux-drm-syncobj-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "staging/fractional-scale/fractional-scale-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml"),
+        source(b, "WLR_PROTOCOLS_DIR", "wlr_protocols", "", "unstable/wlr-layer-shell-unstable-v1.xml"),
+        source(b, "WLR_PROTOCOLS_DIR", "wlr_protocols", "", "unstable/wlr-data-control-unstable-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "staging/ext-image-capture-source/ext-image-capture-source-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "unstable/primary-selection/primary-selection-unstable-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "staging/single-pixel-buffer/single-pixel-buffer-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "staging/xdg-activation/xdg-activation-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "staging/cursor-shape/cursor-shape-v1.xml"),
+        source(b, "WLR_PROTOCOLS_DIR", "wlr_protocols", "", "unstable/wlr-virtual-pointer-unstable-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "unstable/idle-inhibit/idle-inhibit-unstable-v1.xml"),
+        source(b, "WLR_PROTOCOLS_DIR", "wlr_protocols", "", "unstable/wlr-output-management-unstable-v1.xml"),
     };
     const wire = b.createModule(.{ .root_source_file = b.path("desktop-wire.zig"), .target = target, .optimize = optimize });
     wire.addImport("desktop-loop", loop);
@@ -43,7 +42,7 @@ pub fn build(b: *std.Build) void {
     wayland_generator.root_module.addImport("xml", xml_module);
     const client_command = b.addRunArtifact(wayland_generator);
     const client_source = client_command.addOutputFileArg("wayland-client.zig");
-    client_command.addFileArg(.{ .cwd_relative = wayland_xml });
+    client_command.addFileArg(wayland_xml);
     for (protocol_files) |xml| client_command.addFileArg(xml);
     const wayland_client = b.createModule(.{ .root_source_file = client_source, .target = target, .optimize = optimize });
     wayland_client.addImport("wayland-wire", wire);
@@ -52,21 +51,21 @@ pub fn build(b: *std.Build) void {
     const server_bindings_command = b.addRunArtifact(wayland_generator);
     server_bindings_command.addArg("--server");
     const server_bindings_source = server_bindings_command.addOutputFileArg("wayland-server.zig");
-    server_bindings_command.addFileArg(.{ .cwd_relative = wayland_xml });
+    server_bindings_command.addFileArg(wayland_xml);
     for (protocol_files) |xml| server_bindings_command.addFileArg(xml);
     const wayland_server = b.createModule(.{ .root_source_file = server_bindings_source, .target = target, .optimize = optimize });
     wayland_server.addImport("wayland-server-wire", wire_server);
     desktop.addImport("wayland-server-wire", wire_server);
     desktop.addImport("wayland-server", wayland_server);
-    const default_keymap = b.addSystemCommand(&.{ "xkbcli", "compile-keymap", "--layout", "us", "--options", "caps:none" });
+    const default_keymap = b.option(std.Build.LazyPath, "keymap", "Compiled default keymap (default: us with caps:none)") orelse b.path("desktop-keymap.xkb");
     const default_keymap_files = b.addWriteFiles();
-    _ = default_keymap_files.addCopyFile(default_keymap.captureStdOut(.{}), "us.xkb");
+    _ = default_keymap_files.addCopyFile(default_keymap, "us.xkb");
     desktop.addImport("default-keymap", b.createModule(.{ .root_source_file = default_keymap_files.add("default-keymap.zig", "pub const text = @embedFile(\"us.xkb\");\n") }));
-    const keysym_header = requiredPath(b, "XKB_KEYSYMS_HEADER");
+    const keysym_header = sourceFile(b, "XKB_KEYSYMS_HEADER", "libxkbcommon", "include/xkbcommon/xkbcommon-keysyms.h");
     const keysym_generator = b.addExecutable(.{ .name = "keysym-tables", .root_module = b.createModule(.{ .root_source_file = b.path("tools/keysym-tables.zig"), .target = b.graph.host, .optimize = optimize }) });
     const keysym_command = b.addRunArtifact(keysym_generator);
     const keysym_tables = b.createModule(.{ .root_source_file = keysym_command.addOutputFileArg("keysym-tables.zig"), .target = target, .optimize = optimize });
-    keysym_command.addFileArg(.{ .cwd_relative = keysym_header });
+    keysym_command.addFileArg(keysym_header);
     desktop.addImport("keysym-tables", keysym_tables);
     const dbus = b.createModule(.{ .root_source_file = b.path("desktop-dbus.zig"), .target = target, .optimize = optimize });
     dbus.addImport("desktop-loop", loop);
@@ -75,22 +74,30 @@ pub fn build(b: *std.Build) void {
     const integration_tests = b.option(bool, "integration-tests", "Include system and Wayland integration tests") orelse false;
     const options = b.addOptions();
     options.addOption(bool, "integration_tests", integration_tests);
+    options.addOption(bool, "vulkan_loader", vulkan_loader);
     options.addOption([]const u8, "SOUND_FILE", b.graph.environ_map.get("DESKTOP_RUNTIME_SOUND_FILE") orelse "");
-    for ([_][]const u8{ "DATA_DIRS", "EMOJI_FONT", "FONT_DIR", "XLOCALE_DIR" }) |name| {
+    const data_dirs = b.option([]const u8, "data-dirs", "Directories with icons and applications, separated by colons") orelse b.graph.environ_map.get("DESKTOP_RUNTIME_DATA_DIRS");
+    options.addOption(?[]const u8, "DATA_DIRS", data_dirs);
+    for ([_][]const u8{ "EMOJI_FONT", "FONT_DIR", "XLOCALE_DIR", "VULKAN_LOADER" }) |name| {
         options.addOption(?[]const u8, name, b.graph.environ_map.get(b.fmt("DESKTOP_RUNTIME_{s}", .{name})));
     }
     desktop.addOptions("options", options);
     const vulkan_header = b.addWriteFiles().add("vulkan.h", "#include <vulkan/vulkan_core.h>\n");
-    const vulkan = b.addTranslateC(.{ .root_source_file = vulkan_header, .target = target, .optimize = optimize });
-    vulkan.addIncludePath(.{ .cwd_relative = requiredPath(b, "VULKAN_INCLUDE_DIR") });
-    desktop.addImport("vulkan", vulkan.createModule());
-    for ([_][]const u8{ "vert", "frag" }) |stage| {
+    // The header needs libc's, even when the desktop itself is built without libc.
+    const header_target = if (vulkan_loader) target else b.resolveTargetQuery(.{ .cpu_arch = target.result.cpu.arch, .os_tag = target.result.os.tag, .abi = .musl });
+    const translated = b.addTranslateC(.{ .root_source_file = vulkan_header, .target = header_target, .optimize = optimize });
+    translated.addIncludePath(source(b, "VULKAN_INCLUDE_DIR", "vulkan_headers", "include", ""));
+    desktop.addImport("vulkan", b.addModule("vulkan", .{ .root_source_file = translated.getOutput(), .target = target, .optimize = optimize }));
+    const generate = b.addUpdateSourceFiles();
+    const compile_keymap = b.addSystemCommand(&.{ "xkbcli", "compile-keymap", "--layout", "us", "--options", "caps:none" });
+    generate.addCopyFileToSource(compile_keymap.captureStdOut(.{}), "desktop-keymap.xkb");
+    for ([_][]const u8{ "desktop-vulkan.vert", "desktop-vulkan.frag" }) |shader| {
         const compile = b.addSystemCommand(&.{ "glslangValidator", "--quiet", "-V", "--target-env", "vulkan1.3", "-o" });
-        const spirv = compile.addOutputFileArg(b.fmt("desktop-vulkan.{s}.spv", .{stage}));
-        compile.addFileArg(b.path(b.fmt("desktop-vulkan.{s}", .{stage})));
-        desktop.addAnonymousImport(b.fmt("desktop-vulkan.{s}.spv", .{stage}), .{ .root_source_file = spirv });
+        const spirv = b.fmt("{s}.spv", .{shader});
+        generate.addCopyFileToSource(compile.addOutputFileArg(spirv), spirv);
+        compile.addFileArg(b.path(shader));
     }
-    if (target.result.os.tag == .linux) desktop.linkSystemLibrary("vulkan", .{});
+    b.step("generate", "Rebuild the checked-in keymap and shaders with xkbcli and glslangValidator").dependOn(&generate.step);
     const session = b.addExecutable(.{ .name = "desktop-zig", .root_module = desktop });
     b.installArtifact(session);
     const icons = b.addInstallDirectory(.{ .source_dir = b.path("desktop-icons"), .install_dir = .prefix, .install_subdir = "share/icons/hicolor/scalable/status" });
@@ -138,6 +145,20 @@ pub fn build(b: *std.Build) void {
     test_module.addImport("xkb-reference", b.createModule(.{ .root_source_file = keymap_files.add("xkb-reference.zig", "pub const us_intl = @embedFile(\"us-intl.xkb\");\npub const us_ru = @embedFile(\"us-ru.xkb\");\n") }));
 }
 
-fn requiredPath(b: *std.Build, name: []const u8) []const u8 {
-    return b.graph.environ_map.get(name) orelse std.debug.panic("{s} is not set; build inside `nix develop`", .{name});
+/// A path inside the directory that `env` names, or else inside `dir` of the package `dep`.
+fn source(b: *std.Build, env: []const u8, dep: []const u8, dir: []const u8, path: []const u8) std.Build.LazyPath {
+    if (b.graph.environ_map.get(env)) |root| return .{ .cwd_relative = b.pathJoin(&.{ root, path }) };
+    return packaged(b, dep, b.pathJoin(&.{ dir, path }));
+}
+
+/// The file that `env` names, or else `path` inside the package `dep`.
+fn sourceFile(b: *std.Build, env: []const u8, dep: []const u8, path: []const u8) std.Build.LazyPath {
+    if (b.graph.environ_map.get(env)) |file| return .{ .cwd_relative = file };
+    return packaged(b, dep, path);
+}
+
+fn packaged(b: *std.Build, dep: []const u8, path: []const u8) std.Build.LazyPath {
+    // Zig fetches a missing package and then runs this script again.
+    const package = b.lazyDependency(dep, .{}) orelse return b.path("build.zig");
+    return package.path(path);
 }

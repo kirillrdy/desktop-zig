@@ -3,6 +3,7 @@ const std = @import("std");
 const oom = @import("desktop-loop").oom;
 const linux = std.os.linux;
 const vk = @import("vulkan");
+const options = @import("options");
 const kms = @import("desktop-drm.zig");
 
 pub const FormatModifier = extern struct { format: u32, pad: u32 = 0, modifier: u64 };
@@ -106,6 +107,97 @@ const Constants = extern struct {
     opaque_alpha: f32,
 };
 
+/// The Vulkan functions: from the loader, opened when the first renderer starts, or linked in by
+/// the package that builds this one without the loader.
+const api = if (options.vulkan_loader) &loaded else vk;
+var loaded: Loaded = undefined;
+
+const Loaded = struct {
+    vkAllocateCommandBuffers: std.meta.Child(vk.PFN_vkAllocateCommandBuffers),
+    vkAllocateDescriptorSets: std.meta.Child(vk.PFN_vkAllocateDescriptorSets),
+    vkAllocateMemory: std.meta.Child(vk.PFN_vkAllocateMemory),
+    vkBeginCommandBuffer: std.meta.Child(vk.PFN_vkBeginCommandBuffer),
+    vkBindBufferMemory: std.meta.Child(vk.PFN_vkBindBufferMemory),
+    vkBindImageMemory: std.meta.Child(vk.PFN_vkBindImageMemory),
+    vkCmdBeginRendering: std.meta.Child(vk.PFN_vkCmdBeginRendering),
+    vkCmdBindDescriptorSets: std.meta.Child(vk.PFN_vkCmdBindDescriptorSets),
+    vkCmdBindPipeline: std.meta.Child(vk.PFN_vkCmdBindPipeline),
+    vkCmdClearAttachments: std.meta.Child(vk.PFN_vkCmdClearAttachments),
+    vkCmdCopyBufferToImage: std.meta.Child(vk.PFN_vkCmdCopyBufferToImage),
+    vkCmdCopyImageToBuffer: std.meta.Child(vk.PFN_vkCmdCopyImageToBuffer),
+    vkCmdDraw: std.meta.Child(vk.PFN_vkCmdDraw),
+    vkCmdEndRendering: std.meta.Child(vk.PFN_vkCmdEndRendering),
+    vkCmdPipelineBarrier2: std.meta.Child(vk.PFN_vkCmdPipelineBarrier2),
+    vkCmdPushConstants: std.meta.Child(vk.PFN_vkCmdPushConstants),
+    vkCmdSetScissor: std.meta.Child(vk.PFN_vkCmdSetScissor),
+    vkCmdSetViewport: std.meta.Child(vk.PFN_vkCmdSetViewport),
+    vkCreateBuffer: std.meta.Child(vk.PFN_vkCreateBuffer),
+    vkCreateCommandPool: std.meta.Child(vk.PFN_vkCreateCommandPool),
+    vkCreateDescriptorPool: std.meta.Child(vk.PFN_vkCreateDescriptorPool),
+    vkCreateDescriptorSetLayout: std.meta.Child(vk.PFN_vkCreateDescriptorSetLayout),
+    vkCreateDevice: std.meta.Child(vk.PFN_vkCreateDevice),
+    vkCreateFence: std.meta.Child(vk.PFN_vkCreateFence),
+    vkCreateGraphicsPipelines: std.meta.Child(vk.PFN_vkCreateGraphicsPipelines),
+    vkCreateImage: std.meta.Child(vk.PFN_vkCreateImage),
+    vkCreateImageView: std.meta.Child(vk.PFN_vkCreateImageView),
+    vkCreateInstance: std.meta.Child(vk.PFN_vkCreateInstance),
+    vkCreatePipelineLayout: std.meta.Child(vk.PFN_vkCreatePipelineLayout),
+    vkCreateSampler: std.meta.Child(vk.PFN_vkCreateSampler),
+    vkCreateSemaphore: std.meta.Child(vk.PFN_vkCreateSemaphore),
+    vkCreateShaderModule: std.meta.Child(vk.PFN_vkCreateShaderModule),
+    vkDestroyBuffer: std.meta.Child(vk.PFN_vkDestroyBuffer),
+    vkDestroyCommandPool: std.meta.Child(vk.PFN_vkDestroyCommandPool),
+    vkDestroyDescriptorPool: std.meta.Child(vk.PFN_vkDestroyDescriptorPool),
+    vkDestroyDescriptorSetLayout: std.meta.Child(vk.PFN_vkDestroyDescriptorSetLayout),
+    vkDestroyDevice: std.meta.Child(vk.PFN_vkDestroyDevice),
+    vkDestroyFence: std.meta.Child(vk.PFN_vkDestroyFence),
+    vkDestroyImage: std.meta.Child(vk.PFN_vkDestroyImage),
+    vkDestroyImageView: std.meta.Child(vk.PFN_vkDestroyImageView),
+    vkDestroyInstance: std.meta.Child(vk.PFN_vkDestroyInstance),
+    vkDestroyPipeline: std.meta.Child(vk.PFN_vkDestroyPipeline),
+    vkDestroyPipelineLayout: std.meta.Child(vk.PFN_vkDestroyPipelineLayout),
+    vkDestroySampler: std.meta.Child(vk.PFN_vkDestroySampler),
+    vkDestroySemaphore: std.meta.Child(vk.PFN_vkDestroySemaphore),
+    vkDestroyShaderModule: std.meta.Child(vk.PFN_vkDestroyShaderModule),
+    vkDeviceWaitIdle: std.meta.Child(vk.PFN_vkDeviceWaitIdle),
+    vkEndCommandBuffer: std.meta.Child(vk.PFN_vkEndCommandBuffer),
+    vkEnumerateDeviceExtensionProperties: std.meta.Child(vk.PFN_vkEnumerateDeviceExtensionProperties),
+    vkEnumeratePhysicalDevices: std.meta.Child(vk.PFN_vkEnumeratePhysicalDevices),
+    vkFreeDescriptorSets: std.meta.Child(vk.PFN_vkFreeDescriptorSets),
+    vkFreeMemory: std.meta.Child(vk.PFN_vkFreeMemory),
+    vkGetBufferMemoryRequirements: std.meta.Child(vk.PFN_vkGetBufferMemoryRequirements),
+    vkGetDeviceProcAddr: std.meta.Child(vk.PFN_vkGetDeviceProcAddr),
+    vkGetDeviceQueue: std.meta.Child(vk.PFN_vkGetDeviceQueue),
+    vkGetImageMemoryRequirements: std.meta.Child(vk.PFN_vkGetImageMemoryRequirements),
+    vkGetImageSubresourceLayout: std.meta.Child(vk.PFN_vkGetImageSubresourceLayout),
+    vkGetPhysicalDeviceExternalSemaphoreProperties: std.meta.Child(vk.PFN_vkGetPhysicalDeviceExternalSemaphoreProperties),
+    vkGetPhysicalDeviceFormatProperties2: std.meta.Child(vk.PFN_vkGetPhysicalDeviceFormatProperties2),
+    vkGetPhysicalDeviceImageFormatProperties2: std.meta.Child(vk.PFN_vkGetPhysicalDeviceImageFormatProperties2),
+    vkGetPhysicalDeviceMemoryProperties: std.meta.Child(vk.PFN_vkGetPhysicalDeviceMemoryProperties),
+    vkGetPhysicalDeviceProperties: std.meta.Child(vk.PFN_vkGetPhysicalDeviceProperties),
+    vkGetPhysicalDeviceProperties2: std.meta.Child(vk.PFN_vkGetPhysicalDeviceProperties2),
+    vkGetPhysicalDeviceQueueFamilyProperties: std.meta.Child(vk.PFN_vkGetPhysicalDeviceQueueFamilyProperties),
+    vkMapMemory: std.meta.Child(vk.PFN_vkMapMemory),
+    vkQueueSubmit2: std.meta.Child(vk.PFN_vkQueueSubmit2),
+    vkResetFences: std.meta.Child(vk.PFN_vkResetFences),
+    vkUpdateDescriptorSets: std.meta.Child(vk.PFN_vkUpdateDescriptorSets),
+    vkWaitForFences: std.meta.Child(vk.PFN_vkWaitForFences),
+
+    fn open() !void {
+        const path = options.VULKAN_LOADER orelse "libvulkan.so.1";
+        var library = std.DynLib.open(path) catch |err| {
+            std.log.err("vulkan: cannot load {s}: {t}", .{ path, err });
+            return error.NoVulkan;
+        };
+        inline for (comptime std.meta.fieldNames(Loaded)) |name| {
+            @field(loaded, name) = library.lookup(@FieldType(Loaded, name), name) orelse {
+                std.log.err("vulkan: {s} has no {s}", .{ path, name });
+                return error.NoVulkan;
+            };
+        }
+    }
+};
+
 const vertex_spirv align(4) = @embedFile("desktop-vulkan.vert.spv").*;
 const fragment_spirv align(4) = @embedFile("desktop-vulkan.frag.spv").*;
 
@@ -205,11 +297,12 @@ pub const Renderer = struct {
     name_len: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, card_fd: ?i32) !*Renderer {
+        if (options.vulkan_loader) try Loaded.open();
         const application: vk.VkApplicationInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "desktop-zig", .apiVersion = vk.VK_API_VERSION_1_3 };
         const instance_info: vk.VkInstanceCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &application };
         var instance: vk.VkInstance = null;
-        if (vk.vkCreateInstance(&instance_info, null, &instance) != vk.VK_SUCCESS) return error.NoVulkan;
-        errdefer vk.vkDestroyInstance(instance, null);
+        if (api.vkCreateInstance(&instance_info, null, &instance) != vk.VK_SUCCESS) return error.NoVulkan;
+        errdefer api.vkDestroyInstance(instance, null);
         const chosen = choosePhysical(allocator, instance, card_fd) orelse return error.NoDevice;
         const self = try allocator.create(Renderer);
         errdefer allocator.destroy(self);
@@ -230,9 +323,9 @@ pub const Renderer = struct {
             .sync_files = false,
         };
         if (card_fd) |fd| self.xe = chosen.card_device and kms.driverIs(fd, "xe");
-        vk.vkGetPhysicalDeviceMemoryProperties(self.physical, &self.memory);
+        api.vkGetPhysicalDeviceMemoryProperties(self.physical, &self.memory);
         var properties: vk.VkPhysicalDeviceProperties = undefined;
-        vk.vkGetPhysicalDeviceProperties(self.physical, &properties);
+        api.vkGetPhysicalDeviceProperties(self.physical, &properties);
         const device_name = std.mem.sliceTo(&properties.deviceName, 0);
         self.name_len = device_name.len;
         @memcpy(self.name_buffer[0..self.name_len], device_name);
@@ -245,34 +338,34 @@ pub const Renderer = struct {
 
     pub fn deinit(self: *Renderer) void {
         self.destroyObjects();
-        vk.vkDestroyInstance(self.instance, null);
+        api.vkDestroyInstance(self.instance, null);
         self.allocator.destroy(self);
     }
 
     fn destroyObjects(self: *Renderer) void {
         const device = self.device orelse return;
-        _ = vk.vkDeviceWaitIdle(device);
+        _ = api.vkDeviceWaitIdle(device);
         self.completed = self.serial;
         for (&self.frames) |*frame| {
             self.recycle(frame);
             for (frame.staging.items) |*buffer| self.destroyBuffer(buffer);
             frame.staging.deinit(self.allocator);
             frame.foreign.deinit(self.allocator);
-            if (frame.fence != null) vk.vkDestroyFence(device, frame.fence, null);
-            if (frame.done != null) vk.vkDestroySemaphore(device, frame.done, null);
-            if (frame.wait != null) vk.vkDestroySemaphore(device, frame.wait, null);
+            if (frame.fence != null) api.vkDestroyFence(device, frame.fence, null);
+            if (frame.done != null) api.vkDestroySemaphore(device, frame.done, null);
+            if (frame.wait != null) api.vkDestroySemaphore(device, frame.wait, null);
         }
         self.collect();
         self.garbage.deinit(self.allocator);
         self.destroyBuffer(&self.readback);
         if (self.last_fence >= 0) std.Io.File.close(.{ .handle = self.last_fence, .flags = .{ .nonblocking = false } }, self.io);
-        if (self.command_pool != null) vk.vkDestroyCommandPool(device, self.command_pool, null);
-        for (self.pipelines) |pipeline| if (pipeline != null) vk.vkDestroyPipeline(device, pipeline, null);
-        if (self.pipeline_layout != null) vk.vkDestroyPipelineLayout(device, self.pipeline_layout, null);
-        if (self.descriptor_pool != null) vk.vkDestroyDescriptorPool(device, self.descriptor_pool, null);
-        if (self.set_layout != null) vk.vkDestroyDescriptorSetLayout(device, self.set_layout, null);
-        if (self.sampler != null) vk.vkDestroySampler(device, self.sampler, null);
-        vk.vkDestroyDevice(device, null);
+        if (self.command_pool != null) api.vkDestroyCommandPool(device, self.command_pool, null);
+        for (self.pipelines) |pipeline| if (pipeline != null) api.vkDestroyPipeline(device, pipeline, null);
+        if (self.pipeline_layout != null) api.vkDestroyPipelineLayout(device, self.pipeline_layout, null);
+        if (self.descriptor_pool != null) api.vkDestroyDescriptorPool(device, self.descriptor_pool, null);
+        if (self.set_layout != null) api.vkDestroyDescriptorSetLayout(device, self.set_layout, null);
+        if (self.sampler != null) api.vkDestroySampler(device, self.sampler, null);
+        api.vkDestroyDevice(device, null);
         self.device = null;
     }
 
@@ -291,10 +384,10 @@ pub const Renderer = struct {
 
     fn choosePhysical(allocator: std.mem.Allocator, instance: vk.VkInstance, card_fd: ?i32) ?Chosen {
         var count: u32 = 0;
-        if (vk.vkEnumeratePhysicalDevices(instance, &count, null) != vk.VK_SUCCESS or count == 0) return null;
+        if (api.vkEnumeratePhysicalDevices(instance, &count, null) != vk.VK_SUCCESS or count == 0) return null;
         const devices = allocator.alloc(vk.VkPhysicalDevice, count) catch |err| oom(err);
         defer allocator.free(devices);
-        if (vk.vkEnumeratePhysicalDevices(instance, &count, devices.ptr) < 0) return null;
+        if (api.vkEnumeratePhysicalDevices(instance, &count, devices.ptr) < 0) return null;
         var node: ?[2]i64 = null;
         if (card_fd) |fd| {
             var stat: linux.Statx = undefined;
@@ -304,13 +397,13 @@ pub const Renderer = struct {
         var cpu: ?Chosen = null;
         for (devices[0..count]) |physical| {
             var properties: vk.VkPhysicalDeviceProperties = undefined;
-            vk.vkGetPhysicalDeviceProperties(physical, &properties);
+            api.vkGetPhysicalDeviceProperties(physical, &properties);
             if (properties.apiVersion < vk.VK_API_VERSION_1_3) continue;
             const extensions = deviceExtensions(allocator, physical) orelse continue;
             var family_count: u32 = 0;
-            vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, null);
+            api.vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, null);
             const families = allocator.alloc(vk.VkQueueFamilyProperties, family_count) catch |err| oom(err);
-            vk.vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, families.ptr);
+            api.vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, families.ptr);
             const graphics: ?u32 = for (families[0..family_count], 0..) |family, index| {
                 if (family.queueFlags & vk.VK_QUEUE_GRAPHICS_BIT != 0) break @as(u32, @intCast(index));
             } else null;
@@ -329,7 +422,7 @@ pub const Renderer = struct {
             if (node) |wanted| {
                 var drm: vk.VkPhysicalDeviceDrmPropertiesEXT = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRM_PROPERTIES_EXT };
                 var drm_properties: vk.VkPhysicalDeviceProperties2 = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drm };
-                vk.vkGetPhysicalDeviceProperties2(physical, &drm_properties);
+                api.vkGetPhysicalDeviceProperties2(physical, &drm_properties);
                 const primary = drm.hasPrimary != 0 and drm.primaryMajor == wanted[0] and drm.primaryMinor == wanted[1];
                 const render = drm.hasRender != 0 and drm.renderMajor == wanted[0] and drm.renderMinor == wanted[1];
                 if (primary or render) return .{ .physical = physical, .queue_family = queue_family, .extensions = extensions, .card_device = true };
@@ -341,10 +434,10 @@ pub const Renderer = struct {
 
     fn deviceExtensions(allocator: std.mem.Allocator, physical: vk.VkPhysicalDevice) ?Extensions {
         var count: u32 = 0;
-        if (vk.vkEnumerateDeviceExtensionProperties(physical, null, &count, null) != vk.VK_SUCCESS) return null;
+        if (api.vkEnumerateDeviceExtensionProperties(physical, null, &count, null) != vk.VK_SUCCESS) return null;
         const list = allocator.alloc(vk.VkExtensionProperties, count) catch |err| oom(err);
         defer allocator.free(list);
-        if (vk.vkEnumerateDeviceExtensionProperties(physical, null, &count, list.ptr) < 0) return null;
+        if (api.vkEnumerateDeviceExtensionProperties(physical, null, &count, list.ptr) < 0) return null;
         const has = struct {
             fn f(items: []const vk.VkExtensionProperties, wanted: []const u8) bool {
                 for (items) |item| if (std.mem.eql(u8, std.mem.sliceTo(&item.extensionName, 0), wanted)) return true;
@@ -387,11 +480,11 @@ pub const Renderer = struct {
             .enabledExtensionCount = count,
             .ppEnabledExtensionNames = @ptrCast(&names),
         };
-        if (vk.vkCreateDevice(self.physical, &info, null, &self.device) != vk.VK_SUCCESS) return error.NoDevice;
-        vk.vkGetDeviceQueue(self.device, self.queue_family, 0, &self.queue);
+        if (api.vkCreateDevice(self.physical, &info, null, &self.device) != vk.VK_SUCCESS) return error.NoDevice;
+        api.vkGetDeviceQueue(self.device, self.queue_family, 0, &self.queue);
         const load = struct {
             fn f(comptime T: type, device: vk.VkDevice, function: [*:0]const u8) T {
-                return @ptrCast(vk.vkGetDeviceProcAddr(device, function));
+                return @ptrCast(api.vkGetDeviceProcAddr(device, function));
             }
         }.f;
         if (extensions.dmabuf) {
@@ -408,7 +501,7 @@ pub const Renderer = struct {
         if (self.functions.semaphore_fd != null and self.functions.import_semaphore_fd != null) {
             const semaphore_info: vk.VkPhysicalDeviceExternalSemaphoreInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, .handleType = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
             var properties: vk.VkExternalSemaphoreProperties = .{ .sType = vk.VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES };
-            vk.vkGetPhysicalDeviceExternalSemaphoreProperties(self.physical, &semaphore_info, &properties);
+            api.vkGetPhysicalDeviceExternalSemaphoreProperties(self.physical, &semaphore_info, &properties);
             const wanted = vk.VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT | vk.VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
             self.sync_files = properties.externalSemaphoreFeatures & wanted == wanted;
         }
@@ -417,7 +510,7 @@ pub const Renderer = struct {
     fn shaderModule(self: *Renderer, code: []align(4) const u8) !vk.VkShaderModule {
         const info: vk.VkShaderModuleCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = code.len, .pCode = @ptrCast(code.ptr) };
         var module: vk.VkShaderModule = null;
-        if (vk.vkCreateShaderModule(self.device, &info, null, &module) != vk.VK_SUCCESS) return error.NoShaders;
+        if (api.vkCreateShaderModule(self.device, &info, null, &module) != vk.VK_SUCCESS) return error.NoShaders;
         return module;
     }
 
@@ -433,7 +526,7 @@ pub const Renderer = struct {
             .addressModeW = vk.VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
             .maxLod = 0.25,
         };
-        if (vk.vkCreateSampler(device, &sampler_info, null, &self.sampler) != vk.VK_SUCCESS) return error.NoShaders;
+        if (api.vkCreateSampler(device, &sampler_info, null, &self.sampler) != vk.VK_SUCCESS) return error.NoShaders;
         const binding: vk.VkDescriptorSetLayoutBinding = .{
             .binding = 0,
             .descriptorType = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -442,7 +535,7 @@ pub const Renderer = struct {
             .pImmutableSamplers = &self.sampler,
         };
         const set_info: vk.VkDescriptorSetLayoutCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &binding };
-        if (vk.vkCreateDescriptorSetLayout(device, &set_info, null, &self.set_layout) != vk.VK_SUCCESS) return error.NoShaders;
+        if (api.vkCreateDescriptorSetLayout(device, &set_info, null, &self.set_layout) != vk.VK_SUCCESS) return error.NoShaders;
         const pool_size: vk.VkDescriptorPoolSize = .{ .type = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .descriptorCount = 4096 };
         const pool_info: vk.VkDescriptorPoolCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -451,7 +544,7 @@ pub const Renderer = struct {
             .poolSizeCount = 1,
             .pPoolSizes = &pool_size,
         };
-        if (vk.vkCreateDescriptorPool(device, &pool_info, null, &self.descriptor_pool) != vk.VK_SUCCESS) return error.NoShaders;
+        if (api.vkCreateDescriptorPool(device, &pool_info, null, &self.descriptor_pool) != vk.VK_SUCCESS) return error.NoShaders;
         const push: vk.VkPushConstantRange = .{ .stageFlags = vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT, .size = @sizeOf(Constants) };
         const layout_info: vk.VkPipelineLayoutCreateInfo = .{
             .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
@@ -460,11 +553,11 @@ pub const Renderer = struct {
             .pushConstantRangeCount = 1,
             .pPushConstantRanges = &push,
         };
-        if (vk.vkCreatePipelineLayout(device, &layout_info, null, &self.pipeline_layout) != vk.VK_SUCCESS) return error.NoShaders;
+        if (api.vkCreatePipelineLayout(device, &layout_info, null, &self.pipeline_layout) != vk.VK_SUCCESS) return error.NoShaders;
         const vertex = try self.shaderModule(&vertex_spirv);
-        defer vk.vkDestroyShaderModule(device, vertex, null);
+        defer api.vkDestroyShaderModule(device, vertex, null);
         const fragment = try self.shaderModule(&fragment_spirv);
-        defer vk.vkDestroyShaderModule(device, fragment, null);
+        defer api.vkDestroyShaderModule(device, fragment, null);
         const stages = [_]vk.VkPipelineShaderStageCreateInfo{
             .{ .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = vk.VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main" },
             .{ .sType = vk.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = vk.VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main" },
@@ -511,7 +604,7 @@ pub const Renderer = struct {
                 .pDynamicState = &dynamic,
                 .layout = self.pipeline_layout,
             };
-            if (vk.vkCreateGraphicsPipelines(device, null, 1, &info, null, pipeline) != vk.VK_SUCCESS) return error.NoShaders;
+            if (api.vkCreateGraphicsPipelines(device, null, 1, &info, null, pipeline) != vk.VK_SUCCESS) return error.NoShaders;
         }
     }
 
@@ -521,21 +614,21 @@ pub const Renderer = struct {
             .flags = vk.VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
             .queueFamilyIndex = self.queue_family,
         };
-        if (vk.vkCreateCommandPool(self.device, &pool_info, null, &self.command_pool) != vk.VK_SUCCESS) return error.NoDevice;
+        if (api.vkCreateCommandPool(self.device, &pool_info, null, &self.command_pool) != vk.VK_SUCCESS) return error.NoDevice;
         for (&self.frames) |*frame| {
             var buffers: [2]vk.VkCommandBuffer = undefined;
             const allocate: vk.VkCommandBufferAllocateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = self.command_pool, .level = vk.VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 2 };
-            if (vk.vkAllocateCommandBuffers(self.device, &allocate, &buffers) != vk.VK_SUCCESS) return error.NoDevice;
+            if (api.vkAllocateCommandBuffers(self.device, &allocate, &buffers) != vk.VK_SUCCESS) return error.NoDevice;
             frame.prepare = buffers[0];
             frame.draw = buffers[1];
             const fence_info: vk.VkFenceCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-            if (vk.vkCreateFence(self.device, &fence_info, null, &frame.fence) != vk.VK_SUCCESS) return error.NoDevice;
+            if (api.vkCreateFence(self.device, &fence_info, null, &frame.fence) != vk.VK_SUCCESS) return error.NoDevice;
             if (self.sync_files) {
                 const export_info: vk.VkExportSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, .handleTypes = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
                 const done_info: vk.VkSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &export_info };
-                if (vk.vkCreateSemaphore(self.device, &done_info, null, &frame.done) != vk.VK_SUCCESS) return error.NoDevice;
+                if (api.vkCreateSemaphore(self.device, &done_info, null, &frame.done) != vk.VK_SUCCESS) return error.NoDevice;
                 const wait_info: vk.VkSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-                if (vk.vkCreateSemaphore(self.device, &wait_info, null, &frame.wait) != vk.VK_SUCCESS) return error.NoDevice;
+                if (api.vkCreateSemaphore(self.device, &wait_info, null, &frame.wait) != vk.VK_SUCCESS) return error.NoDevice;
             }
         }
     }
@@ -551,19 +644,19 @@ pub const Renderer = struct {
     fn createBuffer(self: *Renderer, size: usize, usage: vk.VkBufferUsageFlags) ?Buffer {
         var buffer: Buffer = .{ .size = size };
         const info: vk.VkBufferCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage, .sharingMode = vk.VK_SHARING_MODE_EXCLUSIVE };
-        if (vk.vkCreateBuffer(self.device, &info, null, &buffer.buffer) != vk.VK_SUCCESS) return null;
+        if (api.vkCreateBuffer(self.device, &info, null, &buffer.buffer) != vk.VK_SUCCESS) return null;
         var requirements: vk.VkMemoryRequirements = undefined;
-        vk.vkGetBufferMemoryRequirements(self.device, buffer.buffer, &requirements);
+        api.vkGetBufferMemoryRequirements(self.device, buffer.buffer, &requirements);
         const coherent = vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
         const kind = self.memoryType(requirements.memoryTypeBits, coherent | vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT) orelse self.memoryType(requirements.memoryTypeBits, coherent) orelse {
-            vk.vkDestroyBuffer(self.device, buffer.buffer, null);
+            api.vkDestroyBuffer(self.device, buffer.buffer, null);
             return null;
         };
         const allocate: vk.VkMemoryAllocateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = requirements.size, .memoryTypeIndex = kind };
         var mapped: ?*anyopaque = null;
-        if (vk.vkAllocateMemory(self.device, &allocate, null, &buffer.memory) != vk.VK_SUCCESS or
-            vk.vkBindBufferMemory(self.device, buffer.buffer, buffer.memory, 0) != vk.VK_SUCCESS or
-            vk.vkMapMemory(self.device, buffer.memory, 0, vk.VK_WHOLE_SIZE, 0, &mapped) != vk.VK_SUCCESS)
+        if (api.vkAllocateMemory(self.device, &allocate, null, &buffer.memory) != vk.VK_SUCCESS or
+            api.vkBindBufferMemory(self.device, buffer.buffer, buffer.memory, 0) != vk.VK_SUCCESS or
+            api.vkMapMemory(self.device, buffer.memory, 0, vk.VK_WHOLE_SIZE, 0, &mapped) != vk.VK_SUCCESS)
         {
             self.destroyBuffer(&buffer);
             return null;
@@ -573,8 +666,8 @@ pub const Renderer = struct {
     }
 
     fn destroyBuffer(self: *Renderer, buffer: *Buffer) void {
-        if (buffer.buffer != null) vk.vkDestroyBuffer(self.device, buffer.buffer, null);
-        if (buffer.memory != null) vk.vkFreeMemory(self.device, buffer.memory, null);
+        if (buffer.buffer != null) api.vkDestroyBuffer(self.device, buffer.buffer, null);
+        if (buffer.memory != null) api.vkFreeMemory(self.device, buffer.memory, null);
         buffer.* = .{};
     }
 
@@ -586,10 +679,10 @@ pub const Renderer = struct {
             .format = format,
             .subresourceRange = color_range,
         };
-        if (vk.vkCreateImageView(self.device, &view_info, null, &image.view) != vk.VK_SUCCESS) return false;
+        if (api.vkCreateImageView(self.device, &view_info, null, &image.view) != vk.VK_SUCCESS) return false;
         if (!sampled) return true;
         const allocate: vk.VkDescriptorSetAllocateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = self.descriptor_pool, .descriptorSetCount = 1, .pSetLayouts = &self.set_layout };
-        if (vk.vkAllocateDescriptorSets(self.device, &allocate, &image.set) != vk.VK_SUCCESS) return false;
+        if (api.vkAllocateDescriptorSets(self.device, &allocate, &image.set) != vk.VK_SUCCESS) return false;
         const descriptor: vk.VkDescriptorImageInfo = .{ .imageView = image.view, .imageLayout = vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         const write: vk.VkWriteDescriptorSet = .{
             .sType = vk.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -598,7 +691,7 @@ pub const Renderer = struct {
             .descriptorType = vk.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             .pImageInfo = &descriptor,
         };
-        vk.vkUpdateDescriptorSets(self.device, 1, &write, 0, null);
+        api.vkUpdateDescriptorSets(self.device, 1, &write, 0, null);
         return true;
     }
 
@@ -623,13 +716,13 @@ pub const Renderer = struct {
         const image = self.allocator.create(Image) catch |err| oom(err);
         image.* = .{ .width = width, .height = height };
         const info = imageCreateInfo(width, height, target_format, vk.VK_IMAGE_TILING_OPTIMAL, usage, vk.VK_IMAGE_LAYOUT_UNDEFINED, null);
-        if (vk.vkCreateImage(self.device, &info, null, &image.image) != vk.VK_SUCCESS) return self.failImage(image);
+        if (api.vkCreateImage(self.device, &info, null, &image.image) != vk.VK_SUCCESS) return self.failImage(image);
         var requirements: vk.VkMemoryRequirements = undefined;
-        vk.vkGetImageMemoryRequirements(self.device, image.image, &requirements);
+        api.vkGetImageMemoryRequirements(self.device, image.image, &requirements);
         const kind = self.memoryType(requirements.memoryTypeBits, vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) orelse self.memoryType(requirements.memoryTypeBits, 0) orelse return self.failImage(image);
         const allocate: vk.VkMemoryAllocateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = requirements.size, .memoryTypeIndex = kind };
-        if (vk.vkAllocateMemory(self.device, &allocate, null, &image.memory) != vk.VK_SUCCESS) return self.failImage(image);
-        if (vk.vkBindImageMemory(self.device, image.image, image.memory, 0) != vk.VK_SUCCESS) return self.failImage(image);
+        if (api.vkAllocateMemory(self.device, &allocate, null, &image.memory) != vk.VK_SUCCESS) return self.failImage(image);
+        if (api.vkBindImageMemory(self.device, image.image, image.memory, 0) != vk.VK_SUCCESS) return self.failImage(image);
         if (!self.finishImage(image, target_format, usage & vk.VK_IMAGE_USAGE_SAMPLED_BIT != 0)) return self.failImage(image);
         return image;
     }
@@ -640,17 +733,17 @@ pub const Renderer = struct {
     }
 
     fn destroyImage(self: *Renderer, image: *Image) void {
-        if (image.set != null) _ = vk.vkFreeDescriptorSets(self.device, self.descriptor_pool, 1, &image.set);
-        if (image.view != null) vk.vkDestroyImageView(self.device, image.view, null);
-        if (image.image != null) vk.vkDestroyImage(self.device, image.image, null);
-        if (image.memory != null) vk.vkFreeMemory(self.device, image.memory, null);
+        if (image.set != null) _ = api.vkFreeDescriptorSets(self.device, self.descriptor_pool, 1, &image.set);
+        if (image.view != null) api.vkDestroyImageView(self.device, image.view, null);
+        if (image.image != null) api.vkDestroyImage(self.device, image.image, null);
+        if (image.memory != null) api.vkFreeMemory(self.device, image.memory, null);
         self.allocator.destroy(image);
     }
 
     fn retire(self: *Renderer, image: *Image) void {
         if (image.last_use <= self.completed) return self.destroyImage(image);
         self.garbage.append(self.allocator, image) catch {
-            _ = vk.vkDeviceWaitIdle(self.device);
+            _ = api.vkDeviceWaitIdle(self.device);
             self.destroyImage(image);
         };
     }
@@ -671,15 +764,15 @@ pub const Renderer = struct {
         const frame = &self.frames[self.next_frame];
         self.next_frame = (self.next_frame + 1) % frame_count;
         if (frame.submitted) {
-            _ = vk.vkWaitForFences(self.device, 1, &frame.fence, vk.VK_TRUE, std.math.maxInt(u64));
+            _ = api.vkWaitForFences(self.device, 1, &frame.fence, vk.VK_TRUE, std.math.maxInt(u64));
             self.completed = @max(self.completed, frame.serial);
         }
         self.recycle(frame);
         self.collect();
-        if (vk.vkResetFences(self.device, 1, &frame.fence) != vk.VK_SUCCESS) return null;
+        if (api.vkResetFences(self.device, 1, &frame.fence) != vk.VK_SUCCESS) return null;
         const begin_info: vk.VkCommandBufferBeginInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = vk.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
-        if (vk.vkBeginCommandBuffer(frame.prepare, &begin_info) != vk.VK_SUCCESS) return null;
-        if (vk.vkBeginCommandBuffer(frame.draw, &begin_info) != vk.VK_SUCCESS) return null;
+        if (api.vkBeginCommandBuffer(frame.prepare, &begin_info) != vk.VK_SUCCESS) return null;
+        if (api.vkBeginCommandBuffer(frame.draw, &begin_info) != vk.VK_SUCCESS) return null;
         self.serial += 1;
         frame.serial = self.serial;
         self.current = frame;
@@ -706,7 +799,7 @@ pub const Renderer = struct {
         const frame = self.current orelse return true;
         self.current = null;
         if (self.rendering) {
-            vk.vkCmdEndRendering(frame.draw);
+            api.vkCmdEndRendering(frame.draw);
             self.rendering = false;
         }
         for (frame.foreign.items) |texture| {
@@ -714,7 +807,7 @@ pub const Renderer = struct {
             self.barrier(frame.draw, image, image.layout, vk.VK_IMAGE_LAYOUT_GENERAL, .{ .src_stage = vk.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | vk.VK_PIPELINE_STAGE_2_TRANSFER_BIT, .dst_stage = vk.VK_PIPELINE_STAGE_2_NONE, .src_family = self.queue_family, .dst_family = self.foreign_family });
             image.layout = vk.VK_IMAGE_LAYOUT_GENERAL;
         }
-        const ok = vk.vkEndCommandBuffer(frame.prepare) == vk.VK_SUCCESS and vk.vkEndCommandBuffer(frame.draw) == vk.VK_SUCCESS;
+        const ok = api.vkEndCommandBuffer(frame.prepare) == vk.VK_SUCCESS and api.vkEndCommandBuffer(frame.draw) == vk.VK_SUCCESS;
         var has_wait = false;
         if (ok and frame.wait_fd >= 0 and frame.wait != null) {
             const import: vk.VkImportSemaphoreFdInfoKHR = .{
@@ -747,13 +840,13 @@ pub const Renderer = struct {
             .signalSemaphoreInfoCount = if (frame.done != null) 1 else 0,
             .pSignalSemaphoreInfos = &signal,
         };
-        if (!ok or vk.vkQueueSubmit2(self.queue, 1, &info, frame.fence) != vk.VK_SUCCESS) {
-            _ = vk.vkDeviceWaitIdle(self.device);
+        if (!ok or api.vkQueueSubmit2(self.queue, 1, &info, frame.fence) != vk.VK_SUCCESS) {
+            _ = api.vkDeviceWaitIdle(self.device);
             if (has_wait) {
-                vk.vkDestroySemaphore(self.device, frame.wait, null);
+                api.vkDestroySemaphore(self.device, frame.wait, null);
                 frame.wait = null;
                 const semaphore_info: vk.VkSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-                _ = vk.vkCreateSemaphore(self.device, &semaphore_info, null, &frame.wait);
+                _ = api.vkCreateSemaphore(self.device, &semaphore_info, null, &frame.wait);
             }
             self.completed = @max(self.completed, frame.serial);
             self.recycle(frame);
@@ -779,14 +872,14 @@ pub const Renderer = struct {
             }
         }
         if (wait or !exported) {
-            _ = vk.vkWaitForFences(self.device, 1, &frame.fence, vk.VK_TRUE, std.math.maxInt(u64));
+            _ = api.vkWaitForFences(self.device, 1, &frame.fence, vk.VK_TRUE, std.math.maxInt(u64));
             self.completed = @max(self.completed, frame.serial);
             if (frame.done != null and !exported) {
-                vk.vkDestroySemaphore(self.device, frame.done, null);
+                api.vkDestroySemaphore(self.device, frame.done, null);
                 frame.done = null;
                 const export_info: vk.VkExportSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO, .handleTypes = vk.VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT };
                 const done_info: vk.VkSemaphoreCreateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &export_info };
-                _ = vk.vkCreateSemaphore(self.device, &done_info, null, &frame.done);
+                _ = api.vkCreateSemaphore(self.device, &done_info, null, &frame.done);
             }
         }
         return true;
@@ -816,7 +909,7 @@ pub const Renderer = struct {
             .subresourceRange = color_range,
         };
         const dependency: vk.VkDependencyInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &image_barrier };
-        vk.vkCmdPipelineBarrier2(command, &dependency);
+        api.vkCmdPipelineBarrier2(command, &dependency);
     }
 
     fn use(self: *Renderer, frame: *Frame, texture: *Texture) ?*Image {
@@ -884,7 +977,7 @@ pub const Renderer = struct {
             .imageSubresource = .{ .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
             .imageExtent = .{ .width = width, .height = height, .depth = 1 },
         };
-        vk.vkCmdCopyBufferToImage(frame.prepare, staging.buffer, image.image, vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        api.vkCmdCopyBufferToImage(frame.prepare, staging.buffer, image.image, vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         self.barrier(frame.prepare, image, vk.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, .{
             .src_stage = vk.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
             .src_access = vk.VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -932,12 +1025,12 @@ pub const Renderer = struct {
         errdefer result.deinit(allocator);
         var modifier_list: vk.VkDrmFormatModifierPropertiesList2EXT = .{ .sType = vk.VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT };
         var properties: vk.VkFormatProperties2 = .{ .sType = vk.VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, .pNext = &modifier_list };
-        vk.vkGetPhysicalDeviceFormatProperties2(self.physical, format, &properties);
+        api.vkGetPhysicalDeviceFormatProperties2(self.physical, format, &properties);
         if (modifier_list.drmFormatModifierCount == 0) return result.toOwnedSlice(allocator);
         const entries = try allocator.alloc(vk.VkDrmFormatModifierProperties2EXT, modifier_list.drmFormatModifierCount);
         defer allocator.free(entries);
         modifier_list.pDrmFormatModifierProperties = entries.ptr;
-        vk.vkGetPhysicalDeviceFormatProperties2(self.physical, format, &properties);
+        api.vkGetPhysicalDeviceFormatProperties2(self.physical, format, &properties);
         for (entries[0..modifier_list.drmFormatModifierCount]) |entry| {
             if (entry.drmFormatModifierTilingFeatures & features != features) continue;
             var modifier_info: vk.VkPhysicalDeviceImageDrmFormatModifierInfoEXT = .{
@@ -960,7 +1053,7 @@ pub const Renderer = struct {
             };
             var external: vk.VkExternalImageFormatProperties = .{ .sType = vk.VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES };
             var image_properties: vk.VkImageFormatProperties2 = .{ .sType = vk.VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, .pNext = &external };
-            if (vk.vkGetPhysicalDeviceImageFormatProperties2(self.physical, &info, &image_properties) != vk.VK_SUCCESS) continue;
+            if (api.vkGetPhysicalDeviceImageFormatProperties2(self.physical, &info, &image_properties) != vk.VK_SUCCESS) continue;
             if (external.externalMemoryProperties.externalMemoryFeatures & sharing != sharing) continue;
             try result.append(allocator, .{ .modifier = entry.drmFormatModifier, .planes = @min(entry.drmFormatModifierPlaneCount, 4) });
         }
@@ -1013,7 +1106,7 @@ pub const Renderer = struct {
         };
         const initial: vk.VkImageLayout = if (usage & vk.VK_IMAGE_USAGE_SAMPLED_BIT != 0) vk.VK_IMAGE_LAYOUT_PREINITIALIZED else vk.VK_IMAGE_LAYOUT_UNDEFINED;
         const info = imageCreateInfo(width, height, format, vk.VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, usage, initial, &external);
-        if (vk.vkCreateImage(self.device, &info, null, &image.image) != vk.VK_SUCCESS) return self.failImage(image);
+        if (api.vkCreateImage(self.device, &info, null, &image.image) != vk.VK_SUCCESS) return self.failImage(image);
         const rc = linux.fcntl(planes[0].fd, linux.F.DUPFD_CLOEXEC, 0);
         if (linux.errno(rc) != .SUCCESS) return self.failImage(image);
         const fd: i32 = @intCast(rc);
@@ -1023,7 +1116,7 @@ pub const Renderer = struct {
             return self.failImage(image);
         }
         var requirements: vk.VkMemoryRequirements = undefined;
-        vk.vkGetImageMemoryRequirements(self.device, image.image, &requirements);
+        api.vkGetImageMemoryRequirements(self.device, image.image, &requirements);
         const kind = self.memoryType(requirements.memoryTypeBits & fd_properties.memoryTypeBits, 0) orelse {
             std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             return self.failImage(image);
@@ -1036,11 +1129,11 @@ pub const Renderer = struct {
             .fd = fd,
         };
         const allocate: vk.VkMemoryAllocateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &import, .allocationSize = requirements.size, .memoryTypeIndex = kind };
-        if (vk.vkAllocateMemory(self.device, &allocate, null, &image.memory) != vk.VK_SUCCESS) {
+        if (api.vkAllocateMemory(self.device, &allocate, null, &image.memory) != vk.VK_SUCCESS) {
             std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, self.io);
             return self.failImage(image);
         }
-        if (vk.vkBindImageMemory(self.device, image.image, image.memory, 0) != vk.VK_SUCCESS) return self.failImage(image);
+        if (api.vkBindImageMemory(self.device, image.image, image.memory, 0) != vk.VK_SUCCESS) return self.failImage(image);
         if (!self.finishImage(image, format, usage & vk.VK_IMAGE_USAGE_SAMPLED_BIT != 0)) return self.failImage(image);
         return image;
     }
@@ -1072,7 +1165,7 @@ pub const Renderer = struct {
             self.readback = self.createBuffer(size, vk.VK_BUFFER_USAGE_TRANSFER_DST_BIT) orelse return false;
         }
         if (self.rendering) {
-            vk.vkCmdEndRendering(frame.draw);
+            api.vkCmdEndRendering(frame.draw);
             self.rendering = false;
         }
         const scope: Barrier = .{
@@ -1086,7 +1179,7 @@ pub const Renderer = struct {
             .imageSubresource = .{ .aspectMask = vk.VK_IMAGE_ASPECT_COLOR_BIT, .layerCount = 1 },
             .imageExtent = .{ .width = image.width, .height = image.height, .depth = 1 },
         };
-        vk.vkCmdCopyImageToBuffer(frame.draw, image.image, vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, self.readback.buffer, 1, &region);
+        api.vkCmdCopyImageToBuffer(frame.draw, image.image, vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, self.readback.buffer, 1, &region);
         self.barrier(frame.draw, image, vk.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout, .{
             .src_stage = vk.VK_PIPELINE_STAGE_2_TRANSFER_BIT,
             .dst_stage = vk.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | vk.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
@@ -1101,7 +1194,7 @@ pub const Renderer = struct {
             .dstAccessMask = vk.VK_ACCESS_2_HOST_READ_BIT,
         };
         const dependency: vk.VkDependencyInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &memory_barrier };
-        vk.vkCmdPipelineBarrier2(frame.draw, &dependency);
+        api.vkCmdPipelineBarrier2(frame.draw, &dependency);
         return true;
     }
 
@@ -1180,7 +1273,7 @@ pub const Renderer = struct {
                 .clearValue = .{ .color = .{ .float32 = .{ channel.of(background, 16), channel.of(background, 8), channel.of(background, 0), 1 } } },
             };
             const rect: vk.VkClearRect = .{ .rect = box, .layerCount = 1 };
-            vk.vkCmdClearAttachments(frame.draw, 1, &attachment, 1, &rect);
+            api.vkCmdClearAttachments(frame.draw, 1, &attachment, 1, &rect);
         }
         return true;
     }
@@ -1214,10 +1307,10 @@ pub const Renderer = struct {
             .colorAttachmentCount = 1,
             .pColorAttachments = &attachment,
         };
-        vk.vkCmdBeginRendering(command, &info);
+        api.vkCmdBeginRendering(command, &info);
         self.rendering = true;
         const viewport: vk.VkViewport = .{ .width = self.target_size[0], .height = self.target_size[1], .maxDepth = 1 };
-        vk.vkCmdSetViewport(command, 0, 1, &viewport);
+        api.vkCmdSetViewport(command, 0, 1, &viewport);
         self.pipeline = null;
     }
 
@@ -1230,11 +1323,11 @@ pub const Renderer = struct {
         const command = frame.draw;
         const pipeline = self.pipelines[if (!opaque_alpha or opacity < 1.0) 0 else 1];
         if (pipeline != self.pipeline) {
-            vk.vkCmdBindPipeline(command, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            api.vkCmdBindPipeline(command, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             self.pipeline = pipeline;
         }
-        vk.vkCmdSetScissor(command, 0, 1, &box);
-        vk.vkCmdBindDescriptorSets(command, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 0, 1, &image.set, 0, null);
+        api.vkCmdSetScissor(command, 0, 1, &box);
+        api.vkCmdBindDescriptorSets(command, vk.VK_PIPELINE_BIND_POINT_GRAPHICS, self.pipeline_layout, 0, 1, &image.set, 0, null);
         const m = self.transform;
         const constants: Constants = .{
             .rect = .{ @floatCast(rect.x), @floatCast(rect.y), @floatCast(rect.width), @floatCast(rect.height) },
@@ -1247,8 +1340,8 @@ pub const Renderer = struct {
             .opacity = opacity,
             .opaque_alpha = if (opaque_alpha) 1 else 0,
         };
-        vk.vkCmdPushConstants(command, self.pipeline_layout, vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT, 0, @sizeOf(Constants), &constants);
-        vk.vkCmdDraw(command, 4, 1, 0, 0);
+        api.vkCmdPushConstants(command, self.pipeline_layout, vk.VK_SHADER_STAGE_VERTEX_BIT | vk.VK_SHADER_STAGE_FRAGMENT_BIT, 0, @sizeOf(Constants), &constants);
+        api.vkCmdDraw(command, 4, 1, 0, 0);
     }
 
     fn bufferBox(self: *Renderer, clip: ?Clip) ?vk.VkRect2D {
@@ -1308,7 +1401,7 @@ pub const Renderer = struct {
         } else return null;
         const frame = self.open() orelse return null;
         if (self.rendering) {
-            vk.vkCmdEndRendering(frame.draw);
+            api.vkCmdEndRendering(frame.draw);
             self.rendering = false;
         }
         image.last_use = frame.serial;
@@ -1394,9 +1487,9 @@ pub const Renderer = struct {
             .handleTypes = vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
         };
         const info = imageCreateInfo(width, height, target_format, vk.VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT, vk.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | vk.VK_IMAGE_USAGE_TRANSFER_SRC_BIT, vk.VK_IMAGE_LAYOUT_UNDEFINED, &external);
-        if (vk.vkCreateImage(self.device, &info, null, &image.image) != vk.VK_SUCCESS) return error.NoSurface;
+        if (api.vkCreateImage(self.device, &info, null, &image.image) != vk.VK_SUCCESS) return error.NoSurface;
         var requirements: vk.VkMemoryRequirements = undefined;
-        vk.vkGetImageMemoryRequirements(self.device, image.image, &requirements);
+        api.vkGetImageMemoryRequirements(self.device, image.image, &requirements);
         const kind = self.memoryType(requirements.memoryTypeBits, vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) orelse self.memoryType(requirements.memoryTypeBits, 0) orelse return error.NoSurface;
         var dedicated: vk.VkMemoryDedicatedAllocateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .image = image.image };
         const export_info: vk.VkExportMemoryAllocateInfo = .{
@@ -1405,8 +1498,8 @@ pub const Renderer = struct {
             .handleTypes = vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
         };
         const allocate: vk.VkMemoryAllocateInfo = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &export_info, .allocationSize = requirements.size, .memoryTypeIndex = kind };
-        if (vk.vkAllocateMemory(self.device, &allocate, null, &image.memory) != vk.VK_SUCCESS) return error.NoSurface;
-        if (vk.vkBindImageMemory(self.device, image.image, image.memory, 0) != vk.VK_SUCCESS) return error.NoSurface;
+        if (api.vkAllocateMemory(self.device, &allocate, null, &image.memory) != vk.VK_SUCCESS) return error.NoSurface;
+        if (api.vkBindImageMemory(self.device, image.image, image.memory, 0) != vk.VK_SUCCESS) return error.NoSurface;
         if (!self.finishImage(image, target_format, false)) return error.NoSurface;
         var chosen: vk.VkImageDrmFormatModifierPropertiesEXT = .{ .sType = vk.VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT };
         if (self.functions.modifier_properties.?(self.device, image.image, &chosen) != vk.VK_SUCCESS) return error.NoSurface;
@@ -1419,7 +1512,7 @@ pub const Renderer = struct {
         for (scanout.planes[0..plane_count], aspects[0..plane_count]) |*plane, aspect| {
             const subresource: vk.VkImageSubresource = .{ .aspectMask = aspect };
             var layout: vk.VkSubresourceLayout = undefined;
-            vk.vkGetImageSubresourceLayout(self.device, image.image, &subresource, &layout);
+            api.vkGetImageSubresourceLayout(self.device, image.image, &subresource, &layout);
             plane.* = .{ .offset = @intCast(layout.offset), .stride = @intCast(layout.rowPitch) };
         }
         const get: vk.VkMemoryGetFdInfoKHR = .{ .sType = vk.VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, .memory = image.memory, .handleType = vk.VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT };

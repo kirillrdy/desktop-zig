@@ -1,0 +1,35 @@
+.{
+    .name = .desktop,
+    .version = "0.1.0",
+    .fingerprint = 0x96105a47821bf90,
+    .minimum_zig_version = "0.17.1",
+    // Only fetched when the environment does not name the files, as the Nix build does.
+    .dependencies = .{
+        .wayland = .{
+            .url = "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.26.0/downloads/wayland-1.26.0.tar.xz",
+            .hash = "N-V-__8AAA46JQABKU7sa-6xGUAN44uFsYSUS_w79UVuu7qo",
+            .lazy = true,
+        },
+        .wayland_protocols = .{
+            .url = "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/wayland-protocols-1.50.tar.xz",
+            .hash = "N-V-__8AAOM9EQA8SyN285exZO9Ib8FLAhn4cDW7q55sCWMl",
+            .lazy = true,
+        },
+        .wlr_protocols = .{
+            .url = "git+https://gitlab.freedesktop.org/wlroots/wlr-protocols.git#4264185db3b7e961e7f157e1cc4fd0ab75137568",
+            .hash = "N-V-__8AABKyAQBpXwR9RQNLts35yERFRfaiIYhQV8IqjEW5",
+            .lazy = true,
+        },
+        .libxkbcommon = .{
+            .url = "https://github.com/xkbcommon/libxkbcommon/archive/refs/tags/xkbcommon-1.13.3.tar.gz",
+            .hash = "N-V-__8AAI1mbQAtzwFVr_mkDHDkE-Q3WTMoBGbc5FHpeEFi",
+            .lazy = true,
+        },
+        .vulkan_headers = .{
+            .url = "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.372.tar.gz",
+            .hash = "N-V-__8AANQijAIBk0X9h300aGBfLjcmT7qddqrSulY18wfQ",
+            .lazy = true,
+        },
+    },
+    .paths = .{""},
+}

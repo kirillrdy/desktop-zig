@@ -68,12 +68,9 @@ pkgs.stdenv.mkDerivation {
   src = ./.;
   nativeBuildInputs = [
     pkgs.zig_0_17
-    pkgs.pkg-config
     # xkbcli compiles the reference keymap for the native XKB tests.
     pkgs.libxkbcommon
     pkgs.removeReferencesTo
-    # glslangValidator compiles the compositor's shaders to SPIR-V.
-    pkgs.glslang
   ];
   passthru = {
     inherit zigGlobalCache;
@@ -86,14 +83,12 @@ pkgs.stdenv.mkDerivation {
   WAYLAND_XML = "${pkgs.wayland-scanner}/share/wayland/wayland.xml";
   # Keysym names and characters are generated from xkbcommon's keysym header.
   XKB_KEYSYMS_HEADER = "${pkgs.libxkbcommon.dev}/include/xkbcommon/xkbcommon-keysyms.h";
-  # The only C libraries linked; text, Wayland, D-Bus, PipeWire and input are native.
-  # The native compositor composites with Vulkan.
-  buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-    pkgs.vulkan-loader
-  ];
   # The Vulkan API, translated from its C header on every platform.
   VULKAN_INCLUDE_DIR = "${pkgs.vulkan-headers}/include";
   # Runtime asset paths, compiled into the executable.
+  # The native compositor composites with Vulkan, the only C library besides libc.
+  DESKTOP_RUNTIME_VULKAN_LOADER =
+    if pkgs.stdenv.hostPlatform.isLinux then "${pkgs.vulkan-loader}/lib/libvulkan.so.1" else null;
   DESKTOP_RUNTIME_SOUND_FILE = "${feedbackSound}";
   DESKTOP_RUNTIME_XLOCALE_DIR = "${composeData}/share/X11/locale";
   # The desktop draws with Adwaita Sans and Adwaita Mono, and emoji with Noto.
@@ -104,8 +99,8 @@ pkgs.stdenv.mkDerivation {
     cp -r ${zigGlobalCache} "$TMPDIR/zig-cache"
     chmod -R u+w "$TMPDIR/zig-cache"
     export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-cache
-    # pkg-config supplies the declared libraries. Zig also turns every -L in
-    # NIX_LDFLAGS into an RPATH, including unused propagated dependencies.
+    # Zig turns every -L in NIX_LDFLAGS into an RPATH, including unused
+    # propagated dependencies.
     NIX_LDFLAGS= zig build install --prefix "$out" --release=safe
     # Executable interfaces required by SSH, xdg-open and clipboard clients.
     for name in desktop-askpass wl-copy wl-paste xdg-open; do

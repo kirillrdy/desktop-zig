@@ -13,7 +13,13 @@ https://github.com/user-attachments/assets/4f516864-8982-4b8e-a61e-079648051b7d
 
 ## Build
 
-Requires `WAYLAND_PROTOCOLS_DIR`, `WLR_PROTOCOLS_DIR`, `WAYLAND_XML`, `XKB_KEYSYMS_HEADER`, `VULKAN_INCLUDE_DIR`, `xkbcli`, and `glslangValidator` (e.g. inside `nix develop`).
+`zig build` needs only Zig 0.17.1. Protocol files and headers come from `build.zig.zon`, unless `WAYLAND_PROTOCOLS_DIR`, `WLR_PROTOCOLS_DIR`, `WAYLAND_XML`, `XKB_KEYSYMS_HEADER` and `VULKAN_INCLUDE_DIR` name them, as the Nix build does. `zig build test` also needs `xkbcli`.
+
+The compositor loads `libvulkan.so.1` when it starts. `DESKTOP_RUNTIME_VULKAN_LOADER`, set at build time, compiles in another path.
+
+After editing a shader, run `zig build generate` (needs `xkbcli` and `glslangValidator`) and commit the result.
+
+Another Zig package can use this one with `.@"vulkan-loader" = false` and supply the Vulkan functions itself, using the `vulkan` module. Then nothing needs libc or a system library.
 
 ```sh
 zig build
