@@ -138,6 +138,7 @@ test {
     _ = @import("desktop-decode.zig");
     _ = @import("desktop-form.zig");
     _ = @import("desktop-file-list.zig");
+    _ = @import("desktop-files.zig");
     _ = @import("desktop-input.zig");
     _ = @import("desktop-apps-view.zig");
     _ = @import("desktop-apps.zig");

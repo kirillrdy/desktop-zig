@@ -9,6 +9,7 @@ const option = Options.get;
 const boolean = Options.boolean;
 const form = @import("desktop-form.zig");
 const files = @import("desktop-file-list.zig");
+const manager = @import("desktop-files.zig");
 const browser = struct {
     const prefs = @import("desktop-preferences-view.zig");
     const raster = @import("desktop-raster.zig");
@@ -29,6 +30,17 @@ const browser = struct {
         menu: usize = 0,
         options: usize = 0,
         hidden: usize = 0,
+        open: usize = 0,
+        new_folder: usize = 0,
+        rename: usize = 0,
+        trash: usize = 0,
+        menu_items: []const usize = &.{},
+        menu_x: f64 = 0,
+        menu_y: f64 = 0,
+        /// The file manager's entry for a new or changed name, and its heading while it is open.
+        prompt: usize = 0,
+        prompt_title: ?[]const u8 = null,
+        footer: f64 = 64,
         cancel: usize = 0,
         accept: usize = 0,
         message: usize = 0,
@@ -58,7 +70,7 @@ const browser = struct {
         icon_scale: u32 = 0,
 
         const header_height = 46;
-        const footer_height = 64;
+        const menu_width = 224;
         const cell_width = 168;
         const cell_height = 138;
 
@@ -76,11 +88,11 @@ const browser = struct {
         }
         fn maxOffset(self: *const View) f64 {
             const lines = std.math.divCeil(usize, self.count, self.columns) catch unreachable;
-            return @max(0, @as(f64, @floatFromInt(lines)) * self.rowHeight() + self.contentTop() - header_height + 16 - (self.height - header_height - footer_height));
+            return @max(0, @as(f64, @floatFromInt(lines)) * self.rowHeight() + self.contentTop() - header_height + 16 - (self.height - header_height - self.footer));
         }
         fn reveal(self: *View, ordinal: usize) void {
             const top = @as(f64, @floatFromInt(ordinal / self.columns)) * self.rowHeight();
-            const viewport = self.height - self.contentTop() - footer_height - 16;
+            const viewport = self.height - self.contentTop() - self.footer - 16;
             if (top < self.offset) self.offset = top;
             if (top + self.rowHeight() > self.offset + viewport) self.offset = top + self.rowHeight() - viewport;
             self.offset = std.math.clamp(self.offset, 0, self.maxOffset());
@@ -110,7 +122,7 @@ const browser = struct {
             place(ui, self.cancel, .{ .x = self.width - 35, .y = 11, .width = 24, .height = 24 });
             for (self.places, 0..) |p, i| place(ui, p.item, .{ .x = 8, .y = 52 + @as(f64, @floatFromInt(i * 38)), .width = self.sidebar - 16, .height = 36 });
             const clip_top = if (self.grid) @as(f64, header_height) else self.contentTop();
-            const content: Rect = .{ .x = self.sidebar, .y = clip_top, .width = self.width - self.sidebar, .height = self.height - clip_top - footer_height };
+            const content: Rect = .{ .x = self.sidebar, .y = clip_top, .width = self.width - self.sidebar, .height = self.height - clip_top - self.footer };
             for (self.rows) |row| {
                 const y = self.contentTop() + @as(f64, @floatFromInt(row.ordinal / self.columns)) * self.rowHeight() - self.offset;
                 place(ui, row.item, .{
@@ -121,16 +133,33 @@ const browser = struct {
                 });
                 ui.get(row.item).clip = content;
             }
-            const bottom = self.height - footer_height;
-            place(ui, self.accept, .{ .x = self.width - 115, .y = bottom + 8, .width = 103, .height = 44 });
-            place(ui, self.options, .{ .x = self.width - 164, .y = bottom + 14, .width = 36, .height = 36 });
+            const bottom = self.height - self.footer;
+            if (self.footer > 0) {
+                place(ui, self.accept, .{ .x = self.width - 115, .y = bottom + 8, .width = 103, .height = 44 });
+                place(ui, self.options, .{ .x = self.width - 164, .y = bottom + 14, .width = 36, .height = 36 });
+            }
+            if (self.prompt_title != null) {
+                const card = self.promptCard();
+                place(ui, self.prompt, .{ .x = card.x + 20, .y = card.y + 52, .width = card.width - 40, .height = 36 });
+                place(ui, self.accept, .{ .x = card.x + card.width - 123, .y = card.y + 104, .width = 103, .height = 40 });
+            }
             if (self.filter) |id| place(ui, id, .{ .x = self.sidebar + 16, .y = bottom + 14, .width = @min(200, content.width * 0.3), .height = 36 });
             if (self.name) |id| place(ui, id, .{ .x = self.sidebar + 24 + (if (self.filter != null) @as(f64, 200) else 0), .y = bottom + 14, .width = @max(100, content.width - (if (self.filter != null) @as(f64, 410) else 210)), .height = 36 });
-            if (self.menu_open) place(ui, self.hidden, .{ .x = self.width - 246, .y = 54, .width = 224, .height = 40 });
+            if (self.menu_open) {
+                const menu_height = @as(f64, @floatFromInt(self.menu_items.len)) * 40;
+                const x = std.math.clamp(self.menu_x, 8, @max(8, self.width - menu_width - 16));
+                const y = std.math.clamp(self.menu_y, header_height + 8, @max(header_height + 8, self.height - menu_height - 16));
+                for (self.menu_items, 0..) |id, i| place(ui, id, .{ .x = x, .y = y + @as(f64, @floatFromInt(i * 40)), .width = menu_width, .height = 40 });
+            }
             if (self.options_open) {
                 const top = bottom - @as(f64, @floatFromInt(self.extras.len * 44)) - 16;
                 for (self.extras, 0..) |id, i| place(ui, id, .{ .x = self.width - 344, .y = top + @as(f64, @floatFromInt(i * 44)), .width = 320, .height = 40 });
             }
+        }
+
+        fn promptCard(self: *const View) Rect {
+            const width = @min(380, self.width - self.sidebar - 32);
+            return .{ .x = self.sidebar + (self.width - self.sidebar - width) / 2, .y = @floor(self.height * 0.25), .width = width, .height = 160 };
         }
 
         fn label(ui: *form.Form, canvas: raster.Canvas, value: []const u8, rect: Rect, bold: bool, centered: bool, tint: u32) !void {
@@ -167,7 +196,7 @@ const browser = struct {
             for (self.rows) |row| {
                 const field = ui.get(row.item);
                 const r = field.bounds;
-                if (r.y + r.height < header_height or r.y > self.height - footer_height) continue;
+                if (r.y + r.height < header_height or r.y > self.height - self.footer) continue;
                 const inset: f64 = if (self.grid) 12 else 8;
                 if (field.checked or ui.hover == row.item) raster.rounded(canvas, .{ .x = r.x + inset, .y = r.y + (if (self.grid) @as(f64, 2) else 4), .width = r.width - inset * 2, .height = r.height - (if (self.grid) @as(f64, 6) else 8) }, if (self.grid) @as(f64, 12) else 8, if (field.checked) 0x3d3d3f else 0x303034);
                 const icon_size: u32 = if (self.grid) 96 else 32;
@@ -195,7 +224,7 @@ const browser = struct {
             }
             raster.rounded(canvas, .{ .x = 0, .y = 0, .width = self.sidebar - 1, .height = self.height }, 0, 0x2e2e32);
             raster.rounded(canvas, .{ .x = self.sidebar, .y = 0, .width = self.width - self.sidebar, .height = header_height }, 0, 0x1d1d20);
-            raster.rounded(canvas, .{ .x = self.sidebar, .y = self.height - footer_height, .width = self.width - self.sidebar, .height = footer_height }, 0, 0x1d1d20);
+            raster.rounded(canvas, .{ .x = self.sidebar, .y = self.height - self.footer, .width = self.width - self.sidebar, .height = self.footer }, 0, 0x1d1d20);
             if (!self.grid) {
                 raster.rounded(canvas, .{ .x = self.sidebar, .y = header_height, .width = self.width - self.sidebar, .height = 42 }, 0, 0x1d1d20);
                 try label(ui, canvas, "Name", .{ .x = self.sidebar + 30, .y = header_height, .width = 80, .height = 28 }, true, false, 0x9a9a9e);
@@ -243,9 +272,7 @@ const browser = struct {
                 }
                 try self.icon(ui, canvas, "view-more-symbolic", r.x + r.width - 24, r.y + 9, 16);
             }
-            const accept = ui.get(self.accept);
-            raster.rounded(canvas, accept.bounds, 22, if (accept.enabled) (if (ui.hover == self.accept) @as(u32, 0x4b91e6) else 0x3584e4) else 0x295082);
-            try label(ui, canvas, accept.title, accept.bounds, true, true, if (accept.enabled) @as(u32, 0xffffff) else 0x909093);
+            if (self.footer > 0) try self.acceptButton(ui, canvas);
             try self.button(ui, canvas, self.options, "file-chooser-options-symbolic");
             if (self.filter) |id| try self.dropdown(ui, canvas, id);
             if (self.name) |id| try ui.get(id).entry.?.paint(target, scale);
@@ -255,7 +282,7 @@ const browser = struct {
                 try label(ui, canvas, value, .{ .x = self.sidebar + 24, .y = self.height / 2 + 8, .width = self.width - self.sidebar - 48, .height = 30 }, true, true, 0x9a9a9e);
             }
             if (self.maxOffset() > 0) {
-                const track = self.height - header_height - footer_height;
+                const track = self.height - header_height - self.footer;
                 const thumb = @max(32, track * track / (track + self.maxOffset()));
                 raster.rounded(canvas, .{ .x = self.width - 7, .y = header_height + (track - thumb) * self.offset / self.maxOffset(), .width = 4, .height = thumb }, 2, 0x626266);
             }
@@ -268,20 +295,27 @@ const browser = struct {
                 const mask = try ui.renderer.renderLayout(ui.allocator, value, .{ .size = 14.666, .scale = canvas.scale, .width = @intFromFloat(@max(1, self.width - self.sidebar - 48) * canvas.scale), .ellipsize = true, .lines = 1 });
                 defer mask.deinit(ui.allocator);
                 const width = @min(self.width - self.sidebar - 24, @as(f64, @floatFromInt(mask.logical_width)) / canvas.scale + 20);
-                const rect = Rect{ .x = self.width - width - 4, .y = self.height - footer_height - 36, .width = width, .height = 28 };
+                const rect = Rect{ .x = self.width - width - 4, .y = self.height - self.footer - 36, .width = width, .height = 28 };
                 raster.rounded(canvas, rect, 14, 0x333336);
                 mask.paint(canvas, rect.x + 10, rect.y + (28 - @as(f64, @floatFromInt(mask.logical_height)) / canvas.scale) / 2, raster.Color.rgb(0xffffff, 1));
             }
             const message = ui.get(self.message).title;
             if (message.len > 0 and !self.loading) {
-                const r = Rect{ .x = self.sidebar + 24, .y = self.height - footer_height - 54, .width = self.width - self.sidebar - 48, .height = 40 };
+                const r = Rect{ .x = self.sidebar + 24, .y = self.height - self.footer - 54, .width = self.width - self.sidebar - 48, .height = 40 };
                 raster.rounded(canvas, r, 9, 0x3b3b40);
                 try label(ui, canvas, message, .{ .x = r.x + 12, .y = r.y, .width = r.width - 24, .height = 40 }, false, false, 0xffffff);
             }
             if (self.menu_open) {
-                const r = ui.get(self.hidden).bounds;
-                raster.rounded(canvas, .{ .x = r.x - 8, .y = r.y - 8, .width = r.width + 16, .height = 56 }, 12, 0x38383c);
-                try self.paintOption(ui, canvas, self.hidden);
+                const r = ui.get(self.menu_items[0]).bounds;
+                raster.rounded(canvas, .{ .x = r.x - 8, .y = r.y - 8, .width = r.width + 16, .height = @as(f64, @floatFromInt(self.menu_items.len * 40)) + 16 }, 12, 0x38383c);
+                for (self.menu_items) |id| try self.paintOption(ui, canvas, id);
+            }
+            if (self.prompt_title) |heading| {
+                const card = self.promptCard();
+                raster.rounded(canvas, card, 14, 0x38383c);
+                try label(ui, canvas, heading, .{ .x = card.x + 20, .y = card.y + 12, .width = card.width - 40, .height = 32 }, true, true, 0xffffff);
+                try ui.get(self.prompt).entry.?.paint(target, scale);
+                try self.acceptButton(ui, canvas);
             }
             if (self.options_open and self.extras.len > 0) {
                 const r = ui.get(self.extras[0]).bounds;
@@ -290,11 +324,16 @@ const browser = struct {
             }
             try prefs.expanded(ui, canvas);
         }
+        fn acceptButton(self: *View, ui: *form.Form, canvas: raster.Canvas) !void {
+            const accept = ui.get(self.accept);
+            raster.rounded(canvas, accept.bounds, accept.bounds.height / 2, if (accept.enabled) (if (ui.hover == self.accept) @as(u32, 0x4b91e6) else 0x3584e4) else 0x295082);
+            try label(ui, canvas, accept.title, accept.bounds, true, true, if (accept.enabled) @as(u32, 0xffffff) else 0x909093);
+        }
         fn paintOption(self: *View, ui: *form.Form, canvas: raster.Canvas, id: usize) !void {
             const field = ui.get(id);
             if (ui.hover == id) raster.rounded(canvas, field.bounds, 6, 0x4b4b50);
             if (field.kind == .choice) return self.dropdown(ui, canvas, id);
-            try label(ui, canvas, field.title, .{ .x = field.bounds.x + 12, .y = field.bounds.y, .width = field.bounds.width - 44, .height = field.bounds.height }, false, false, 0xffffff);
+            try label(ui, canvas, field.title, .{ .x = field.bounds.x + 12, .y = field.bounds.y, .width = field.bounds.width - 44, .height = field.bounds.height }, false, false, if (field.enabled) @as(u32, 0xffffff) else 0x909093);
             if (field.checked) try self.icon(ui, canvas, "object-select-symbolic", field.bounds.x + field.bounds.width - 28, field.bounds.y + 12, 16);
         }
     };
@@ -309,10 +348,11 @@ pub const Dialog = struct {
     window: *form.host.Window,
     ui: *form.Form,
     options: portal_options.Dict,
-    method: enum { open, save, save_files },
+    method: enum { open, save, save_files, browse },
     directory: bool,
     multiple: bool,
-    request: *Request,
+    /// Null for the file manager, which only finishes when its window closes.
+    request: ?*Request,
     filters: std.ArrayList(Filter) = .empty,
     choices: std.ArrayList(Choice) = .empty,
     names: std.ArrayList([]const u8) = .empty,
@@ -334,6 +374,10 @@ pub const Dialog = struct {
     accept_after_scan: bool = false,
     overwrite: std.ArrayList(u8) = .empty,
     finished: bool = false,
+    renaming: ?[]const u8 = null,
+    refresh_offset: f64 = 0,
+    /// Shown once the scan in progress has filled the folder.
+    notice: []const u8 = "",
     finish_idle: u32 = 0,
     finish_code: u32 = 1,
     finish_result: portal_options.Dict = portal_options.empty,
@@ -343,8 +387,8 @@ pub const Dialog = struct {
     dead: bool = false,
     const window_items = 512;
 
-    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, method: []const u8, _: []const u8, title: []const u8, options: portal_options.Dict, request: *Request) !*Dialog {
-        const kind: @FieldType(Dialog, "method") = if (std.mem.eql(u8, method, "OpenFile")) .open else if (std.mem.eql(u8, method, "SaveFile")) .save else if (std.mem.eql(u8, method, "SaveFiles")) .save_files else return error.InvalidFileChooserMethod;
+    pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, method: []const u8, _: []const u8, title: []const u8, options: portal_options.Dict, request: ?*Request) !*Dialog {
+        const kind: @FieldType(Dialog, "method") = if (request == null) .browse else if (std.mem.eql(u8, method, "OpenFile")) .open else if (std.mem.eql(u8, method, "SaveFile")) .save else if (std.mem.eql(u8, method, "SaveFiles")) .save_files else return error.InvalidFileChooserMethod;
         const self = try allocator.create(Dialog);
         errdefer allocator.destroy(self);
         const ui = try form.Form.create(allocator, io, environ, loop, resources, title, self, mainloop.erase(action), mainloop.erase(changed));
@@ -355,11 +399,21 @@ pub const Dialog = struct {
         }
         self.options = try dbus.cloneProperties(allocator, options);
         self.directory = kind == .save_files or (kind == .open and try boolean(options, "directory", false));
-        self.multiple = kind == .open and try boolean(options, "multiple", false);
+        self.multiple = kind == .browse or (kind == .open and try boolean(options, "multiple", false));
         _ = try boolean(options, "modal", true);
         self.view.path = try ui.add(.entry, "Location", false);
         self.view.location = try ui.add(.button, "Go", false);
         self.view.hidden = try ui.add(.toggle, "Show hidden files", false);
+        // Items added first are hit first, so the menu and the prompt come before what they cover.
+        if (kind == .browse) {
+            self.view.footer = 0;
+            self.view.open = try ui.add(.button, "Open", false);
+            self.view.new_folder = try ui.add(.button, "New Folder…", false);
+            self.view.rename = try ui.add(.button, "Rename…", false);
+            self.view.trash = try ui.add(.button, "Move to Trash", false);
+            self.view.prompt = try ui.add(.entry, "Name", false);
+            self.view.menu_items = try allocator.dupe(usize, &.{ self.view.open, self.view.new_folder, self.view.rename, self.view.trash, self.view.hidden });
+        } else self.view.menu_items = try allocator.dupe(usize, &.{self.view.hidden});
         if (kind == .save) {
             self.view.name = try ui.add(.entry, "File name", false);
             if (try Options.string(options, "current_name")) |name| try ui.setValue(self.view.name.?, name);
@@ -398,9 +452,18 @@ pub const Dialog = struct {
         }
         try self.addBookmarks();
         try self.addPlace("File System", "/", "drive-harddisk-symbolic");
+        if (kind == .browse) {
+            const path = try manager.trashFiles(allocator, dirs);
+            defer allocator.free(path);
+            if (disk.makeDirectories(io, path, 0o700)) try self.addPlace("Trash", path, "user-trash-symbolic") else |_| {}
+        }
         self.view.places = self.places.items;
         self.dynamic_start = ui.items.items.len;
         self.window.setSize(900, 600);
+        if (kind == .browse) {
+            ui.window.surface.?.options.namespace = "org.dotfiles.Files";
+            ui.press = mainloop.erase(press);
+        }
         ui.window.surface.?.options.min_width = 580;
         ui.window.surface.?.options.min_height = 348;
         ui.layout = &layout;
@@ -439,6 +502,8 @@ pub const Dialog = struct {
         if (self.listing) |listing| listing.destroy();
         dbus.freeProperties(self.allocator, self.options);
         self.allocator.free(self.view.extras);
+        self.allocator.free(self.view.menu_items);
+        if (self.renaming) |name| self.allocator.free(name);
         for (self.filters.items) |filter| {
             self.allocator.free(filter.id);
             self.allocator.free(filter.rules);
@@ -499,14 +564,161 @@ pub const Dialog = struct {
     }
     fn openEntry(self: *Dialog, index: usize) void {
         const entry = &self.listing.?.entries.items[index];
+        if (!entry.directory and self.method == .browse) return self.launch(entry.name);
         if (!entry.directory) {
             entry.selected = true;
             self.accept();
             return;
         }
-        const path = std.fmt.allocPrint(self.allocator, "{s}/{s}", .{ self.folder, entry.name }) catch |err| oom(err);
+        const path = std.fs.path.join(self.allocator, &.{ self.folder, entry.name }) catch |err| oom(err);
         defer self.allocator.free(path);
         self.navigate(path) catch self.message("Unable to open folder.");
+    }
+    fn launch(self: *Dialog, name: []const u8) void {
+        const path = std.fs.path.join(self.allocator, &.{ self.folder, name }) catch |err| oom(err);
+        defer self.allocator.free(path);
+        const uri = disk.fileUri(self.allocator, path) catch return self.message("Unable to open this file.");
+        defer self.allocator.free(uri);
+        @import("desktop-appinfo.zig").launchDefaultForUri(self.window.environ, self.allocator, self.window.resources, self.window.loop, uri) catch |err|
+            self.message(if (err == error.NoHandler) "No installed application opens this kind of file." else "Unable to open this file.");
+    }
+    fn openSelected(self: *Dialog) void {
+        const listing = self.listing orelse return;
+        if (self.view.selected_count == 1) {
+            for (listing.entries.items, 0..) |entry, index| if (entry.selected and self.visible(entry)) return self.openEntry(index);
+        }
+        for (listing.entries.items) |entry| if (entry.selected and !entry.directory and self.visible(entry)) self.launch(entry.name);
+    }
+    /// Reads the folder again, keeping the scroll position, and selects `name`.
+    fn refresh(self: *Dialog, name: ?[]const u8) void {
+        const offset = self.view.offset;
+        const owned = if (name) |value| self.allocator.dupe(u8, value) catch |err| oom(err) else null;
+        defer if (owned) |value| self.allocator.free(value);
+        self.history_navigation = true;
+        defer self.history_navigation = false;
+        self.navigate(self.history.items[self.history_index]) catch return;
+        self.refresh_offset = offset;
+        if (owned) |value| self.initial_file.appendSlice(self.allocator, value) catch |err| oom(err);
+    }
+    fn openMenu(self: *Dialog, x: f64, y: f64) void {
+        const selected = self.view.selected_count;
+        self.ui.get(self.view.open).enabled = selected > 0;
+        self.ui.get(self.view.rename).enabled = selected == 1;
+        self.ui.get(self.view.trash).enabled = selected > 0 and !self.inTrash();
+        self.ui.get(self.view.new_folder).enabled = self.listing != null;
+        self.view.menu_x = x;
+        self.view.menu_y = y;
+        self.view.menu_open = true;
+        self.ui.relayout();
+    }
+    fn inTrash(self: *Dialog) bool {
+        const path = manager.trashFiles(self.allocator, self.window.resources.dirs()) catch |err| oom(err);
+        defer self.allocator.free(path);
+        return std.mem.startsWith(u8, self.folder, path) and (self.folder.len == path.len or self.folder[path.len] == '/');
+    }
+    fn selectOnly(self: *Dialog, chosen: ?usize) void {
+        const listing = self.listing orelse return;
+        for (listing.entries.items, 0..) |*entry, index| entry.selected = index == chosen;
+        for (self.rows.items) |row| self.ui.setChecked(row.item, row.entry == chosen);
+        self.syncAccept();
+    }
+    fn press(self: *Dialog, code: u32, item: ?usize) bool {
+        if (self.finished) return true;
+        const view = &self.view;
+        if (view.prompt_title != null) {
+            if (code == 0x110 and (item == view.prompt or item == view.accept or item == view.cancel)) return false;
+            const card = view.promptCard();
+            if (code == 0x110 and !card.contains(self.ui.last_x, self.ui.last_y)) self.closePrompt();
+            return true;
+        }
+        if (view.menu_open) {
+            if (item) |id| if (std.mem.indexOfScalar(usize, view.menu_items, id) != null) return code != 0x110;
+            view.menu_open = false;
+            self.ui.relayout();
+            if (code == 0x110) return true;
+        }
+        switch (code) {
+            0x110 => {
+                if (item == null and self.ui.last_x >= view.sidebar and self.ui.last_y >= browser.View.header_height) {
+                    self.selectOnly(null);
+                    self.ui.focus = null;
+                }
+                return false;
+            },
+            0x111 => {
+                if (self.ui.last_x < view.sidebar or self.ui.last_y < browser.View.header_height) return true;
+                var chosen: ?usize = null;
+                for (self.rows.items) |row| if (row.item == item) {
+                    chosen = row.entry;
+                };
+                if (chosen == null or !self.listing.?.entries.items[chosen.?].selected) self.selectOnly(chosen);
+                self.openMenu(self.ui.last_x + 8, self.ui.last_y + 8);
+            },
+            0x113 => action(self, view.back),
+            0x114 => action(self, view.forward),
+            else => {},
+        }
+        return true;
+    }
+    fn openPrompt(self: *Dialog, rename: bool) void {
+        const listing = self.listing orelse return;
+        if (rename and self.view.selected_count != 1) return;
+        self.closePrompt();
+        var value: []const u8 = "";
+        if (rename) for (listing.entries.items) |entry| if (entry.selected and self.visible(entry)) {
+            self.renaming = self.allocator.dupe(u8, entry.name) catch |err| oom(err);
+            value = entry.label;
+        };
+        self.view.prompt_title = if (rename) "Rename" else "New Folder";
+        self.view.menu_open = false;
+        self.view.searching = false;
+        self.view.editing_location = false;
+        self.ui.setTitle(self.view.accept, if (rename) "Rename" else "Create");
+        self.ui.setValue(self.view.prompt, value) catch {};
+        self.message("");
+        self.syncAccept();
+        self.ui.relayout();
+        self.ui.focusItem(self.view.prompt);
+        self.ui.get(self.view.prompt).entry.?.buffer.selectAll();
+    }
+    fn closePrompt(self: *Dialog) void {
+        if (self.renaming) |name| self.allocator.free(name);
+        self.renaming = null;
+        self.view.prompt_title = null;
+        self.ui.focus = null;
+        self.ui.relayout();
+    }
+    fn confirmPrompt(self: *Dialog) void {
+        const name = self.ui.get(self.view.prompt).value();
+        if (name.len == 0) return;
+        const result = if (self.renaming) |old| manager.rename(self.allocator, self.window.io, self.folder, old, name) else manager.createFolder(self.allocator, self.window.io, self.folder, name);
+        result catch |err| return self.message(switch (err) {
+            error.PathAlreadyExists => "That name is already taken.",
+            error.InvalidFileName, error.NameTooLong, error.BadPathName => "That name cannot be used.",
+            error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => "You do not have permission to change this folder.",
+            else => "Unable to use this name here.",
+        });
+        self.refresh(name);
+        self.closePrompt();
+    }
+    fn trashSelected(self: *Dialog) void {
+        if (self.listing == null or self.view.selected_count == 0 or self.inTrash()) return;
+        var paths = self.selectedPaths() catch return;
+        defer {
+            for (paths.items) |path| self.allocator.free(path);
+            paths.deinit(self.allocator);
+        }
+        const resources = self.window.resources;
+        for (paths.items) |path| manager.trash(self.allocator, self.window.io, resources.dirs(), resources.localZone(), path) catch |err| {
+            self.refresh(null);
+            self.notice = switch (err) {
+                error.CrossDevice => "Files on another drive cannot be moved to Trash.",
+                error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem => "You do not have permission to move this to Trash.",
+                else => "Unable to move this to Trash.",
+            };
+            return;
+        };
+        self.refresh(null);
     }
     pub fn destroy(self: *Dialog) void {
         if (self.dead) return;
@@ -634,6 +846,8 @@ pub const Dialog = struct {
         self.folder = copy;
         self.view.folder = copy;
         self.view.offset = 0;
+        self.refresh_offset = 0;
+        self.notice = "";
         self.view.loading = true;
         self.view.count = 0;
         self.view.selected_count = 0;
@@ -689,7 +903,13 @@ pub const Dialog = struct {
             };
             self.initial_file.clearRetainingCapacity();
         }
+        self.view.offset = self.refresh_offset;
         self.rebuildRows();
+        if (self.method == .browse and self.view.selected_count > 0) {
+            for (self.visible_entries.items, 0..) |index, ordinal| if (scan.entries.items[index].selected) self.view.reveal(ordinal);
+            self.renderRows();
+        }
+        self.message(self.notice);
         if (self.accept_after_scan) {
             self.accept_after_scan = false;
             self.accept();
@@ -708,6 +928,7 @@ pub const Dialog = struct {
             if (self.visible(entry)) self.visible_entries.append(self.allocator, i) catch |err| oom(err);
         };
         self.view.count = self.visible_entries.items.len;
+        self.view.offset = std.math.clamp(self.view.offset, 0, self.view.maxOffset());
         self.renderRows();
     }
     fn renderRows(self: *Dialog) void {
@@ -766,13 +987,23 @@ pub const Dialog = struct {
                 self.view.selected_directory = entry.directory;
             }
         };
-        self.ui.get(self.view.accept).enabled = self.directory or (if (self.view.name) |id| self.ui.get(id).value().len > 0 else selected);
+        self.ui.get(self.view.accept).enabled = if (self.method == .browse) self.ui.get(self.view.prompt).value().len > 0 else self.directory or (if (self.view.name) |id| self.ui.get(id).value().len > 0 else selected);
     }
     fn action(self: *Dialog, id: usize) void {
         if (self.finished) return;
         if (id == self.view.cancel) return self.finish(1, null);
         if (id == self.view.accept) return self.accept();
         self.overwrite.clearRetainingCapacity();
+        if (self.method == .browse) {
+            const chosen = id == self.view.open or id == self.view.new_folder or id == self.view.rename or id == self.view.trash;
+            if (chosen) {
+                self.view.menu_open = false;
+                self.ui.relayout();
+                if (id == self.view.open) self.openSelected() else if (id == self.view.trash) self.trashSelected() else self.openPrompt(id == self.view.rename);
+                return;
+            }
+            if (id == self.view.menu) return self.openMenu(self.view.width, 0);
+        }
         if (id == self.view.location) {
             self.view.editing_location = true;
             self.view.searching = false;
@@ -801,7 +1032,11 @@ pub const Dialog = struct {
             if (self.view.searching) self.ui.focusItem(self.view.query);
             self.rebuildRows();
         } else if (id == self.view.menu or id == self.view.options) {
-            if (id == self.view.menu) self.view.menu_open = !self.view.menu_open else self.view.options_open = !self.view.options_open;
+            if (id == self.view.menu) {
+                self.view.menu_x = self.view.width;
+                self.view.menu_y = 0;
+                self.view.menu_open = !self.view.menu_open;
+            } else self.view.options_open = !self.view.options_open;
             self.ui.relayout();
         } else {
             for (self.places.items) |place| if (place.item == id) return self.navigate(place.path) catch self.message("Unable to open folder.");
@@ -836,7 +1071,7 @@ pub const Dialog = struct {
                 for (self.rows.items) |other| if (other.item != id) self.ui.setChecked(other.item, false);
             }
             const entry = &self.listing.?.entries.items[row.entry];
-            entry.selected = if (self.multiple) selected else true;
+            entry.selected = if (self.multiple and (self.method != .browse or control or shift)) selected else true;
             if (self.multiple and shift and self.selection_anchor != null) {
                 const first = @min(row.ordinal, self.selection_anchor.?);
                 const last = @max(row.ordinal, self.selection_anchor.?);
@@ -859,7 +1094,7 @@ pub const Dialog = struct {
             const path = std.fmt.allocPrint(self.allocator, "{s}{s}{s}", .{ self.folder, separator, name }) catch |err| oom(err);
             selected.append(self.allocator, path) catch |err| oom(err);
         } else if (self.listing) |listing| {
-            for (listing.entries.items) |entry| if (entry.selected and self.visible(entry) and (self.directory or !entry.directory)) {
+            for (listing.entries.items) |entry| if (entry.selected and self.visible(entry) and (self.directory or self.method == .browse or !entry.directory)) {
                 const path = std.fmt.allocPrint(self.allocator, "{s}{s}{s}", .{ self.folder, separator, entry.name }) catch |err| oom(err);
                 selected.append(self.allocator, path) catch |err| oom(err);
             };
@@ -877,6 +1112,7 @@ pub const Dialog = struct {
             return;
         }
         if (self.listing == null) return;
+        if (self.method == .browse) return if (self.view.prompt_title != null) self.confirmPrompt() else self.openSelected();
         if (self.method == .open and !self.directory) {
             var folder: ?usize = null;
             var files_selected = false;
@@ -914,6 +1150,38 @@ pub const Dialog = struct {
     fn key(self: *Dialog, symbol: u32, modifiers: u32) bool {
         if (self.finished) return false;
         self.ui.input_modifiers = modifiers;
+        if (self.view.prompt_title != null) switch (symbol) {
+            0xff1b => {
+                self.closePrompt();
+                return true;
+            },
+            0xff0d, 0xff8d => {
+                self.confirmPrompt();
+                return true;
+            },
+            // The name is the only thing to type into.
+            0xff09, 0xfe20 => return true,
+            else => return false,
+        };
+        if (self.method == .browse) {
+            if (symbol == 0xffc2) {
+                self.refresh(null);
+                return true;
+            }
+            if ((symbol == 'n' or symbol == 'N') and modifiers & keyboard.control != 0 and modifiers & keyboard.shift != 0) {
+                self.openPrompt(false);
+                return true;
+            }
+            const typing = if (self.ui.focus) |id| self.ui.get(id).entry != null else false;
+            if (!typing and symbol == 0xffbf) {
+                self.openPrompt(true);
+                return true;
+            }
+            if (!typing and symbol == 0xffff) {
+                self.trashSelected();
+                return true;
+            }
+        }
         if (symbol == 0xff1b and (self.view.menu_open or self.view.options_open or self.view.editing_location or self.view.searching)) {
             self.view.menu_open = false;
             self.view.options_open = false;
@@ -923,6 +1191,13 @@ pub const Dialog = struct {
             self.ui.setValue(self.view.query, "") catch unreachable;
             self.rebuildRows();
             self.ui.focus = null;
+            return true;
+        }
+        // Escape leaves the file manager open, unlike a dialog.
+        if (symbol == 0xff1b and self.method == .browse) {
+            self.selectOnly(null);
+            self.ui.focus = null;
+            self.ui.redraw();
             return true;
         }
         if ((symbol == 'l' or symbol == 'L') and modifiers & keyboard.control != 0) {
@@ -998,7 +1273,7 @@ pub const Dialog = struct {
             }
             if (self.multiple and (symbol == 'a' or symbol == 'A') and modifiers & keyboard.control != 0 and self.ui.focus != self.view.query) {
                 if (self.listing) |listing| for (self.visible_entries.items) |index| {
-                    listing.entries.items[index].selected = self.directory or !listing.entries.items[index].directory;
+                    listing.entries.items[index].selected = self.directory or self.method == .browse or !listing.entries.items[index].directory;
                 };
                 self.renderRows();
                 return true;
@@ -1041,14 +1316,15 @@ pub const Dialog = struct {
         if (self.finished) return;
         self.finished = true;
         self.window.hide();
+        if (self.request == null) return;
         if (self.ui.dispatching) {
             self.finish_code = code;
             self.finish_result = result orelse portal_options.empty;
             self.window.loop.later(&self.finish_idle, self, deliverFinish);
-        } else self.request.dialogFinished(code, result orelse portal_options.empty);
+        } else self.request.?.dialogFinished(code, result orelse portal_options.empty);
     }
     fn deliverFinish(self: *Dialog) void {
-        self.request.dialogFinished(self.finish_code, self.finish_result);
+        self.request.?.dialogFinished(self.finish_code, self.finish_result);
     }
     fn results(self: *Dialog) !portal_options.Dict {
         const allocator = self.allocator;

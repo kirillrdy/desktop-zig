@@ -245,7 +245,7 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, name, "wl-copy")) return helperStatus(try @import("desktop-clipboard.zig").runCopy(allocator, io, environ, loop, args[1..]));
     if (std.mem.eql(u8, name, "wl-paste")) return helperStatus(try @import("desktop-clipboard.zig").runPaste(allocator, io, environ, loop, args[1..]));
     if (args.len < 2 or std.mem.eql(u8, args[1], "--help")) {
-        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | settings [sound|network|power] | ping\n       desktop-zig secrets | secrets-login\n       desktop-zig power [ARGS...]\n", .{});
+        std.debug.print("Usage: desktop-zig compositor WALLPAPER\n       desktop-zig dm | greeter [FD]\n       desktop-zig overview | settings [sound|network|power] | ping\n       desktop-zig files [PATH]\n       desktop-zig secrets | secrets-login\n       desktop-zig power [ARGS...]\n", .{});
         if (args.len < 2) return error.ExpectedCommand;
         return;
     }
@@ -257,6 +257,10 @@ pub fn main(init: std.process.Init) !void {
         if (args.len > 3) return error.InvalidGreeterArguments;
         const dm_fd: i32 = if (args.len == 3) try std.fmt.parseInt(i32, args[2], 10) else -1;
         return @import("desktop-greeter.zig").run(allocator, io, environ, loop, &resources, dm_fd);
+    }
+    if (std.mem.eql(u8, args[1], "files")) {
+        if (args.len > 3) return error.InvalidFilesArguments;
+        return @import("desktop-files.zig").run(allocator, io, environ, loop, &resources, if (args.len == 3) args[2] else null);
     }
     if (std.mem.eql(u8, args[1], "secrets")) {
         if (args.len != 2) return error.InvalidSecretsArguments;

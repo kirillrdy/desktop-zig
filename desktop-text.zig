@@ -147,7 +147,7 @@ pub const Renderer = struct {
         self.failed[index] = true;
         var path: [std.fs.max_path_bytes]u8 = undefined;
         const file_path = if (which == .emoji) fonts.emoji_file else std.fmt.bufPrint(&path, "{s}/{s}", .{ fonts.directory, @tagName(which) }) catch return null;
-        const file = opentype.Mapped.open(self.resources.io, file_path) orelse return null;
+        const file = opentype.Mapped.open(self.resources.io, file_path) orelse self.systemFont(which) orelse return null;
         const font = opentype.Font.init(file.bytes) catch {
             file.close(self.resources.io);
             return null;
@@ -160,6 +160,25 @@ pub const Renderer = struct {
         value.shaping = shaper.Face.init(self.resources.allocator, &value.font);
         self.faces[index] = value;
         return value;
+    }
+
+    /// A build without font paths, or whose fonts are gone, looks in the folders fontconfig lists.
+    fn systemFont(self: *Renderer, which: fonts.File) ?opentype.Mapped {
+        const allocator = self.resources.allocator;
+        const name = if (which == .emoji) "noto/NotoColorEmoji.ttf" else @tagName(which);
+        const family = if (which == .emoji) "" else "Adwaita/";
+        // NixOS lists its font packages in the second file.
+        for ([_][]const u8{ "/etc/fonts/fonts.conf", "/etc/fonts/conf.d/00-nixos-cache.conf" }) |config_path| {
+            const config = @import("desktop-paths.zig").readFile(allocator, self.resources.io, config_path, 1 << 20) catch continue;
+            defer allocator.free(config);
+            var folders = fontFolders(config);
+            while (folders.next()) |folder| for ([_][]const u8{ "/share/fonts/", "/" }) |middle| {
+                var path: [std.fs.max_path_bytes]u8 = undefined;
+                const candidate = std.fmt.bufPrint(&path, "{s}{s}{s}{s}", .{ folder, middle, family, name }) catch continue;
+                if (opentype.Mapped.open(self.resources.io, candidate)) |file| return file;
+            };
+        }
+        return null;
     }
 
     fn pick(self: *Renderer, options: Options, style: Style, codepoint: u21) ?*Face {
@@ -847,4 +866,31 @@ test "the renderer caches free everything whichever allocation fails" {
         if (!failing.has_induced_failure) break;
     }
     try std.testing.expect(index > 10);
+}
+
+/// The absolute folders in a fontconfig file's <dir> elements.
+const FontFolders = struct {
+    rest: []const u8,
+    fn next(self: *FontFolders) ?[]const u8 {
+        while (std.mem.indexOf(u8, self.rest, "<dir")) |start| {
+            self.rest = self.rest[start..];
+            const open = std.mem.indexOfScalar(u8, self.rest, '>') orelse return null;
+            const end = std.mem.indexOf(u8, self.rest, "</dir>") orelse return null;
+            if (open > end) return null;
+            const folder = std.mem.trim(u8, self.rest[open + 1 .. end], " \t\r\n");
+            self.rest = self.rest[end + "</dir>".len ..];
+            if (std.fs.path.isAbsolute(folder)) return folder;
+        }
+        return null;
+    }
+};
+fn fontFolders(config: []const u8) FontFolders {
+    return .{ .rest = config };
+}
+
+test "fontconfig folders are listed without relative ones" {
+    var folders = fontFolders("<fontconfig><dir>/a/fonts</dir>\n<dir prefix=\"xdg\">fonts</dir><dir> /b </dir><dir>/c");
+    try std.testing.expectEqualStrings("/a/fonts", folders.next().?);
+    try std.testing.expectEqualStrings("/b", folders.next().?);
+    try std.testing.expect(folders.next() == null);
 }

@@ -71,6 +71,8 @@ pub const Form = struct {
     painter: ?*const fn (*Form, raster.Buffer, u32) anyerror!void = null,
     scrolled: ?*const fn (?*anyopaque, f64) void = null,
     double_clicked: ?*const fn (?*anyopaque, usize) void = null,
+    /// Sees every pointer press, with its button code and the item under it, before the form does; true consumes it.
+    press: ?*const fn (?*anyopaque, u32, ?usize) bool = null,
     reveal: ?*const fn (?*anyopaque, usize) void = null,
     focus: ?usize = null,
     hover: ?usize = null,
@@ -84,6 +86,7 @@ pub const Form = struct {
     enabled: bool = true,
     updating: bool = false,
     closed: bool = false,
+    failed: bool = false,
     renderer: text.Renderer,
     pub fn create(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, title: []const u8, context: ?*anyopaque, action: *const fn (?*anyopaque, usize) void, changed: *const fn (?*anyopaque, usize) void) !*Form {
         const self = try allocator.create(Form);
@@ -441,14 +444,19 @@ pub const Form = struct {
         }
     }
     fn button(self: *Form, surface: *wire.Surface, code: u32, pressed: bool, x: f64, y: f64) void {
-        if (code != 0x110) return;
+        if (code != 0x110 and self.press == null) return;
         self.dispatching = true;
         defer self.dispatching = false;
         for (surface.client.seats.items) |seat| if (seat.pointer_focus == surface) {
             self.input_modifiers = seat.xkb.modifiers();
             break;
         };
-        self.pointerButton(pressed, x, y);
+        if (pressed and !self.closed and !self.window.closing and !self.window.blocked()) if (self.press) |callback| {
+            self.last_x = x;
+            self.last_y = y;
+            if (callback(self.context, code, self.hitItem(x, y))) return;
+        };
+        if (code == 0x110) self.pointerButton(pressed, x, y);
     }
     fn motion(self: *Form, _: *wire.Surface, x: f64, y: f64) void {
         self.hover = self.hitItem(x, y);
@@ -476,7 +484,11 @@ pub const Form = struct {
         }
         self.relayout();
         if (self.painter) |painter| {
-            painter(self, target, scale) catch return self.close();
+            painter(self, target, scale) catch |err| {
+                std.log.err("unable to draw “{s}”: {s}{s}", .{ self.title, @errorName(err), if (err == error.FontMap) " (Adwaita fonts not found)" else "" });
+                self.failed = true;
+                return self.close();
+            };
         } else @memset(target.pixels, 0xff222226);
     }
 };

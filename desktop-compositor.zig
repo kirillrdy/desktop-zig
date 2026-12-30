@@ -5763,6 +5763,102 @@ const keysyms = struct {
     const XF86AudioMicMute: u32 = 0x1008ffb2;
 };
 
+test "the file manager opens folders, creates, renames and trashes files" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPath(io, &buffer)];
+    try tmp.dir.createDirPath(io, "home/Documents");
+    try tmp.dir.writeFile(io, .{ .sub_path = "home/notes.txt", .data = "hello" });
+    var env: TestEnv = .{};
+    try env.start(allocator, "files");
+    defer env.stop();
+    const home = try std.fs.path.join(allocator, &.{ root, "home" });
+    defer allocator.free(home);
+    const data = try std.fs.path.join(allocator, &.{ root, "data" });
+    defer allocator.free(data);
+    try env.environment.put("HOME", home);
+    try env.environment.put("XDG_DATA_HOME", data);
+    defer @import("desktop-window.zig").deinit(&env.loop);
+    const Dialog = @import("desktop-portal-file-chooser.zig").Dialog;
+    const Driver = struct {
+        env: *TestEnv,
+        dialog: *Dialog,
+        fn settle(self: @This()) !void {
+            const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 3_000_000;
+            while (self.dialog.pending != null and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
+                _ = self.env.loop.iteration(false);
+                io.sleep(.fromMilliseconds(1), .awake) catch {};
+            }
+            try std.testing.expect(self.dialog.pending == null);
+            for (0..30) |_| {
+                while (self.env.loop.iteration(false)) {}
+                io.sleep(.fromMilliseconds(5), .awake) catch {};
+            }
+        }
+        fn click(self: @This(), code: u32, id: usize) !void {
+            const surface = self.dialog.window.surface.?;
+            const r = self.dialog.ui.get(id).bounds;
+            for ([_]bool{ true, false }) |pressed| surface.input.button.?(self.dialog.ui, surface, code, pressed, r.x + r.width / 2, r.y + r.height / 2);
+            try self.settle();
+        }
+        fn key(self: @This(), symbol: u32, modifiers: u32) !void {
+            const surface = self.dialog.window.surface.?;
+            _ = surface.input.symbol.?(self.dialog.ui, surface, symbol, modifiers, true);
+            try self.settle();
+        }
+        fn row(self: @This(), name: []const u8) !usize {
+            for (self.dialog.rows.items) |entry| if (std.mem.eql(u8, self.dialog.listing.?.entries.items[entry.entry].name, name)) return entry.item;
+            return error.RowMissing;
+        }
+        fn submit(self: @This(), value: []const u8) !void {
+            try std.testing.expect(self.dialog.view.prompt_title != null);
+            try self.dialog.ui.setValue(self.dialog.view.prompt, value);
+            try self.key(0xff0d, 0);
+        }
+    };
+    const dialog = try @import("desktop-files.zig").open(allocator, io, &env.environment, &env.loop, &env.resources, home);
+    defer dialog.destroy();
+    const ui: Driver = .{ .env = &env, .dialog = dialog };
+    try ui.settle();
+    const view = &dialog.view;
+    try std.testing.expectEqual(2, view.count);
+
+    // A right click selects what is under it; the menu's entries act on the selection.
+    try ui.click(0x111, try ui.row("notes.txt"));
+    try std.testing.expect(view.menu_open and view.selected_count == 1);
+    try ui.click(0x110, view.rename);
+    try std.testing.expectEqualStrings("notes.txt", dialog.ui.get(view.prompt).value());
+    try ui.submit("Documents");
+    try std.testing.expect(view.prompt_title != null);
+    try ui.submit("renamed.txt");
+    try std.testing.expect(view.prompt_title == null);
+    try tmp.dir.access(io, "home/renamed.txt", .{});
+    try std.testing.expectEqualStrings("renamed.txt", view.selected_name);
+
+    try ui.key(0xffff, 0);
+    try tmp.dir.access(io, "data/Trash/files/renamed.txt", .{});
+    try std.testing.expectEqual(1, view.count);
+
+    try ui.click(0x110, try ui.row("Documents"));
+    try ui.click(0x110, try ui.row("Documents"));
+    try std.testing.expect(std.mem.endsWith(u8, dialog.folder, "/home/Documents"));
+    try ui.key('N', xkb.control | xkb.shift);
+    try ui.submit("New");
+    try std.testing.expectEqual(1, view.count);
+    try tmp.dir.access(io, "home/Documents/New", .{});
+    try ui.click(0x110, view.back);
+    try std.testing.expectEqualStrings(home, dialog.folder);
+
+    // Nothing here opens the file, and Escape does not close the window.
+    try ui.key(0xff1b, 0);
+    try std.testing.expect(!dialog.finished);
+    try ui.click(0x110, view.cancel);
+    try std.testing.expect(dialog.finished);
+}
+
 test "bound keysyms match the names xkbcommon gives them" {
     inline for (@typeInfo(keysyms).@"struct".decl_names) |name| {
         try std.testing.expectEqual(@as(?u32, @field(keysyms, name)), xkb.keysymFromName(name));

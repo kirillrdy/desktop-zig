@@ -136,6 +136,18 @@ pkgs.stdenv.mkDerivation {
     StartupWMClass=org.dotfiles.Settings
     Terminal=false
     EOF_SETTINGS
+    cat > "$out/share/applications/org.dotfiles.Files.desktop" <<EOF_FILES
+    [Desktop Entry]
+    Type=Application
+    Name=Files
+    Comment=Browse and organize files
+    Exec=$out/bin/desktop-zig files %f
+    Icon=folder
+    Categories=System;FileManager;
+    MimeType=inode/directory;
+    StartupWMClass=org.dotfiles.Files
+    Terminal=false
+    EOF_FILES
     mkdir -p "$out/share/dbus-1/services"
     cat > "$out/share/dbus-1/services/org.freedesktop.secrets.service" <<EOF_SECRETS_SERVICE
     [D-BUS Service]
