@@ -31,6 +31,7 @@ pub fn build(b: *std.Build) void {
         source(b, "WLR_PROTOCOLS_DIR", "wlr_protocols", "", "unstable/wlr-virtual-pointer-unstable-v1.xml"),
         source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "unstable/idle-inhibit/idle-inhibit-unstable-v1.xml"),
         source(b, "WLR_PROTOCOLS_DIR", "wlr_protocols", "", "unstable/wlr-output-management-unstable-v1.xml"),
+        source(b, "WAYLAND_PROTOCOLS_DIR", "wayland_protocols", "", "staging/xwayland-shell/xwayland-shell-v1.xml"),
     };
     const wire = b.createModule(.{ .root_source_file = b.path("desktop-wire.zig"), .target = target, .optimize = optimize });
     wire.addImport("desktop-loop", loop);
@@ -78,7 +79,7 @@ pub fn build(b: *std.Build) void {
     options.addOption([]const u8, "SOUND_FILE", b.graph.environ_map.get("DESKTOP_RUNTIME_SOUND_FILE") orelse "");
     const data_dirs = b.option([]const u8, "data-dirs", "Directories with icons and applications, separated by colons") orelse b.graph.environ_map.get("DESKTOP_RUNTIME_DATA_DIRS");
     options.addOption(?[]const u8, "DATA_DIRS", data_dirs);
-    for ([_][]const u8{ "EMOJI_FONT", "FONT_DIR", "XLOCALE_DIR", "VULKAN_LOADER" }) |name| {
+    for ([_][]const u8{ "EMOJI_FONT", "FONT_DIR", "XLOCALE_DIR", "VULKAN_LOADER", "XWAYLAND" }) |name| {
         options.addOption(?[]const u8, name, b.graph.environ_map.get(b.fmt("DESKTOP_RUNTIME_{s}", .{name})));
     }
     desktop.addOptions("options", options);

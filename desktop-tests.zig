@@ -109,6 +109,7 @@ test {
     _ = @import("desktop-opentype.zig");
     _ = @import("desktop-shape.zig");
     _ = @import("desktop-compositor.zig");
+    _ = @import("desktop-xwayland.zig");
     _ = @import("desktop-drm.zig");
     _ = @import("desktop-logind.zig");
     _ = @import("desktop-evdev.zig");

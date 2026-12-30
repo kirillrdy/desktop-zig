@@ -162,6 +162,7 @@ pub const Global = struct {
     version: u32,
     data: ?*anyopaque,
     bind: *const fn (data: ?*anyopaque, resource: Resource) void,
+    filter: ?*const fn (data: ?*anyopaque, client: *Client) bool = null,
     removed: bool = false,
 
     pub fn remove(self: *Global) void {
@@ -210,6 +211,13 @@ pub const Client = struct {
     source: u32 = 0,
     pid: i32 = 0,
     debug: bool = false,
+    on_disconnect: ?struct { data: ?*anyopaque, call: *const fn (?*anyopaque, *Client) void } = null,
+
+    pub fn findObject(self: *Client, id: u32, comptime T: type) ?T {
+        const found = self.object(id) orelse return null;
+        if (found.interface != &T.interface and !std.mem.eql(u8, found.interface.name, T.interface.name)) return null;
+        return .{ .resource = .{ .client = self, .id = id } };
+    }
 
     fn object(self: *Client, id: u32) ?*Object {
         if (id >= server_base) {
@@ -497,6 +505,10 @@ pub const Client = struct {
     }
 
     fn teardown(self: *Client) void {
+        if (self.on_disconnect) |hook| {
+            self.on_disconnect = null;
+            hook.call(hook.data, self);
+        }
         const allocator = self.server.allocator;
         var id = self.objects.items.len;
         while (id > 2) {
@@ -584,12 +596,17 @@ pub const Server = struct {
     }
 
     pub fn createGlobal(self: *Server, interface: *const Interface, version: u32, data: ?*anyopaque, bind: *const fn (?*anyopaque, Resource) void) !*Global {
+        return self.createGlobalFiltered(interface, version, data, bind, null);
+    }
+
+    pub fn createGlobalFiltered(self: *Server, interface: *const Interface, version: u32, data: ?*anyopaque, bind: *const fn (?*anyopaque, Resource) void, filter: ?*const fn (?*anyopaque, *Client) bool) !*Global {
         const global = try self.allocator.create(Global);
         errdefer self.allocator.destroy(global);
-        global.* = .{ .server = self, .name = self.next_global, .interface = interface, .version = version, .data = data, .bind = bind };
+        global.* = .{ .server = self, .name = self.next_global, .interface = interface, .version = version, .data = data, .bind = bind, .filter = filter };
         self.next_global += 1;
         try self.globals.append(self.allocator, global);
         for (self.clients.items) |client| {
+            if (global.filter) |allow| if (!allow(global.data, client)) continue;
             for (client.registries.items) |registry| announce(registry, global);
         }
         return global;
@@ -626,18 +643,18 @@ pub const Server = struct {
         self.lock_fd = lock_file.handle;
     }
 
-    fn acceptReady(self: *Server, fd: Fd) bool {
+    pub fn addClient(self: *Server, fd: Fd) ?*Client {
         const file: std.Io.File = .{ .handle = fd, .flags = .{ .nonblocking = false } };
         const client = self.allocator.create(Client) catch {
             file.close(self.loop.io);
-            return true;
+            return null;
         };
         client.* = .{ .server = self, .fd = fd, .debug = self.debug };
         client.objects.appendSlice(self.allocator, &.{ null, .{ .interface = &display_interface, .version = 1, .data = client, .handler = mainloop.erase(displayRequest) } }) catch {
             client.objects.deinit(self.allocator);
             self.allocator.destroy(client);
             file.close(self.loop.io);
-            return true;
+            return null;
         };
         var credentials: extern struct { pid: i32, uid: u32, gid: u32 } = undefined;
         var length: u32 = @sizeOf(@TypeOf(credentials));
@@ -650,7 +667,13 @@ pub const Server = struct {
             client.objects.deinit(self.allocator);
             self.allocator.destroy(client);
             file.close(self.loop.io);
+            return null;
         };
+        return client;
+    }
+
+    fn acceptReady(self: *Server, fd: Fd) bool {
+        _ = self.addClient(fd);
         return true;
     }
 
@@ -715,7 +738,9 @@ pub const Server = struct {
                 registry.setHandler(client, mainloop.erase(registryRequest), null);
                 client.registries.append(client.server.allocator, registry) catch |err| oom(err);
                 for (client.server.globals.items) |global| {
-                    if (!global.removed) announce(registry, global);
+                    if (global.removed) continue;
+                    if (global.filter) |allow| if (!allow(global.data, client)) continue;
+                    announce(registry, global);
                 }
             },
             else => {},
@@ -728,6 +753,8 @@ pub const Server = struct {
         const global = for (client.server.globals.items) |candidate| {
             if (candidate.name == payload.name) break candidate;
         } else return client.postError(request.id, 0, "invalid global");
+        if (global.filter) |allow| if (!allow(global.data, client))
+            return client.postError(request.id, 0, "invalid global");
         if (!std.mem.eql(u8, payload.interface, global.interface.name))
             return client.postError(request.id, 0, "invalid interface for global");
         if (payload.version == 0 or payload.version > global.version)

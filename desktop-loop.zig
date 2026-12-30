@@ -31,7 +31,8 @@ const FdWatcher = struct {
     id: u32,
     loop: *MainLoop,
     fd: linux.fd_t,
-    mode: enum { socket, reader, listener },
+    mode: enum { socket, reader, listener, poll },
+    cancel_fd: linux.fd_t = -1,
     buffer: []align(8) u8 = &.{},
     len: usize = 0,
     accepted: linux.fd_t = -1,
@@ -84,6 +85,23 @@ const FdWatcher = struct {
                 };
                 w.accepted = stream.socket.handle;
                 return std.posix.POLL.IN;
+            },
+            .poll => {
+                var fds = [_]linux.pollfd{
+                    .{ .fd = w.fd, .events = linux.POLL.IN, .revents = 0 },
+                    .{ .fd = w.cancel_fd, .events = linux.POLL.IN, .revents = 0 },
+                };
+                while (true) {
+                    const rc = linux.poll(&fds, 2, -1);
+                    switch (linux.errno(rc)) {
+                        .SUCCESS => {
+                            if (fds[1].revents != 0) return null;
+                            if (fds[0].revents != 0) return @as(u16, @bitCast(fds[0].revents));
+                        },
+                        .INTR => continue,
+                        else => return null,
+                    }
+                }
             },
         }
     }
@@ -331,9 +349,22 @@ pub const MainLoop = struct {
         return self.addWatcher(.{ .id = 0, .loop = self, .fd = fd, .mode = .listener }, 0, thunk, toData(context));
     }
 
+    pub fn poll(self: *MainLoop, fd: linux.fd_t, context: anytype, comptime callback: anytype) u32 {
+        const opened = linux.eventfd(0, linux.EFD.CLOEXEC | linux.EFD.NONBLOCK);
+        if (linux.errno(opened) != .SUCCESS) @panic("eventfd unavailable");
+        const thunk = &struct {
+            fn call(data: ?*anyopaque, source: *Source, conditions: u32) bool {
+                return callback(fromData(@TypeOf(context), data), source.kind.fd.fd, conditions);
+            }
+        }.call;
+        return self.addWatcher(.{ .id = 0, .loop = self, .fd = fd, .mode = .poll, .cancel_fd = @intCast(opened) }, 0, thunk, toData(context));
+    }
+
     fn addWatcher(self: *MainLoop, template: FdWatcher, capacity: usize, thunk: Thunk, data: ?*anyopaque) u32 {
-        const flags = linux.fcntl(template.fd, linux.F.GETFL, 0);
-        if (linux.errno(flags) == .SUCCESS) _ = linux.fcntl(template.fd, linux.F.SETFL, flags & ~@as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
+        if (template.mode != .poll) {
+            const flags = linux.fcntl(template.fd, linux.F.GETFL, 0);
+            if (linux.errno(flags) == .SUCCESS) _ = linux.fcntl(template.fd, linux.F.SETFL, flags & ~@as(usize, @as(u32, @bitCast(linux.O{ .NONBLOCK = true }))));
+        }
         const watcher = self.allocator.create(FdWatcher) catch |err| oom(err);
         watcher.* = template;
         watcher.buffer = self.allocator.alignedAlloc(u8, .@"8", capacity) catch |err| oom(err);
@@ -615,7 +646,12 @@ const Detached = struct {
     fn finish(self: *Detached, loop: *MainLoop) void {
         self.signal.finish(loop.io);
         if (self.watcher) |w| {
+            if (w.cancel_fd >= 0) {
+                const one: u64 = 1;
+                _ = linux.write(w.cancel_fd, std.mem.asBytes(&one), 8);
+            }
             if (w.future) |*f| f.cancel(loop.io);
+            if (w.cancel_fd >= 0) std.Io.File.close(.{ .handle = w.cancel_fd, .flags = .{ .nonblocking = false } }, loop.io);
             if (w.accepted >= 0) std.Io.File.close(.{ .handle = w.accepted, .flags = .{ .nonblocking = false } }, loop.io);
             loop.allocator.free(w.buffer);
             loop.allocator.destroy(w);
@@ -845,4 +881,29 @@ test "readers get each read and listeners hand over connections" {
     defer client.close(std.testing.io);
     while (state.connection < 0) _ = loop.iteration(true);
     std.Io.File.close(.{ .handle = state.connection, .flags = .{ .nonblocking = false } }, std.testing.io);
+}
+
+test "poll notifies on a listening socket without accepting the connection" {
+    var loop: MainLoop = .init(std.testing.allocator, std.testing.io);
+    defer loop.deinit();
+    var path_buffer: [64]u8 = undefined;
+    const path = try std.fmt.bufPrint(&path_buffer, "/tmp/desktop-loop-poll-{d}", .{linux.getpid()});
+    const address = try std.Io.net.UnixAddress.init(path);
+    var server = try address.listen(std.testing.io, .{});
+    defer server.deinit(std.testing.io);
+    defer std.Io.Dir.cwd().deleteFile(std.testing.io, path) catch {};
+    const State = struct {
+        ready: bool = false,
+        fn onReady(self: *@This(), _: linux.fd_t, conditions: u32) bool {
+            self.ready = conditions & std.posix.POLL.IN != 0;
+            return false;
+        }
+    };
+    var state: State = .{};
+    _ = loop.poll(server.socket.handle, &state, State.onReady);
+    const client = try address.connect(std.testing.io);
+    defer client.close(std.testing.io);
+    while (!state.ready) _ = loop.iteration(true);
+    var accepted = try server.accept(std.testing.io);
+    accepted.close(std.testing.io);
 }

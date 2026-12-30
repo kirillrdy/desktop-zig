@@ -89,6 +89,8 @@ pkgs.stdenv.mkDerivation {
   # The native compositor composites with Vulkan, the only C library besides libc.
   DESKTOP_RUNTIME_VULKAN_LOADER =
     if pkgs.stdenv.hostPlatform.isLinux then "${pkgs.vulkan-loader}/lib/libvulkan.so.1" else null;
+  DESKTOP_RUNTIME_XWAYLAND =
+    if pkgs.stdenv.hostPlatform.isLinux then "${pkgs.xwayland}/bin/Xwayland" else null;
   DESKTOP_RUNTIME_SOUND_FILE = "${feedbackSound}";
   DESKTOP_RUNTIME_XLOCALE_DIR = "${composeData}/share/X11/locale";
   # The desktop draws with Adwaita Sans and Adwaita Mono, and emoji with Noto.

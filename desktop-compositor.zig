@@ -12,6 +12,7 @@ const Gpu = @import("desktop-vulkan.zig");
 const Session = @import("desktop-zig.zig").Session;
 const keymap_text = @import("default-keymap").text;
 const xkb = @import("desktop-xkb.zig");
+const xwl = @import("desktop-xwayland.zig");
 
 const Rect = struct {
     x: i32 = 0,
@@ -152,13 +153,14 @@ const Region = struct {
     }
 };
 
-const Role = enum { none, toplevel, popup, subsurface, cursor, layer, drag_icon };
+const Role = enum { none, toplevel, popup, subsurface, cursor, layer, drag_icon, xwayland };
 
 const Surface = struct {
     comp: *Compositor,
     resource: ws.wl_surface,
     role: Role = .none,
     xdg: ?*XdgSurface = null,
+    xwayland: ?*XWaylandSurface = null,
     subsurface: ?*Subsurface = null,
     layer: ?*Layer = null,
     pending_input: ?[]Region.Op = null,
@@ -505,6 +507,7 @@ const Surface = struct {
             child.applyCache();
         }
         if (self.xdg) |xdg| xdg.committed();
+        if (self.xwayland) |xws| xws.committed() else self.comp.x11TryPairLegacy(self);
         if (self.layer) |layer| layer.committed();
         if (self.comp.seat.cursor == self) self.comp.cursorChanged();
     }
@@ -567,6 +570,7 @@ const Surface = struct {
     fn destroyed(self: *Surface, _: ws.wl_surface) void {
         const comp = self.comp;
         if (self.xdg) |xdg| xdg.surfaceGone();
+        if (self.xwayland) |xws| xws.surfaceGone();
         if (self.subsurface) |sub| sub.surfaceGone();
         if (self.layer) |layer| layer.surfaceGone();
         if (self.input) |ops| comp.allocator.free(ops);
@@ -908,10 +912,65 @@ const XdgSurface = struct {
     }
 };
 
+const XWaylandSurface = struct {
+    comp: *Compositor,
+    resource: ?ws.xwayland_surface_v1 = null,
+    surface: ?*Surface = null,
+    window: ?*xwl.Window = null,
+    pending_serial: ?u64 = null,
+    serial: u64 = 0,
+
+    fn handle(self: *XWaylandSurface, resource: ws.xwayland_surface_v1, request: ws.xwayland_surface_v1.Request) void {
+        switch (request) {
+            .destroy => {},
+            .set_serial => |args| {
+                const serial: u64 = @as(u64, args.serial_lo) | (@as(u64, args.serial_hi) << 32);
+                if (serial == 0) return resource.postError(ws.xwayland_surface_v1.Error.invalid_serial, "serial must be non-zero", .{});
+                if (self.serial != 0) return resource.postError(ws.xwayland_surface_v1.Error.already_associated, "surface already associated", .{});
+                self.pending_serial = serial;
+            },
+        }
+    }
+
+    fn committed(self: *XWaylandSurface) void {
+        if (self.pending_serial) |serial| {
+            self.pending_serial = null;
+            if (self.serial != 0) {
+                if (self.resource) |res| res.postError(ws.xwayland_surface_v1.Error.already_associated, "surface already associated", .{});
+                return;
+            }
+            self.serial = serial;
+            self.comp.x11PairBySerial(self, serial);
+        }
+        if (self.window) |win| self.comp.x11SurfaceCommitted(win);
+    }
+
+    fn surfaceGone(self: *XWaylandSurface) void {
+        if (self.window) |win| {
+            self.comp.x11DetachSurface(win, self);
+            self.window = null;
+        }
+        self.surface = null;
+        if (self.resource == null) self.destroy();
+    }
+
+    fn destroyed(self: *XWaylandSurface, _: ws.xwayland_surface_v1) void {
+        self.resource = null;
+        if (self.surface == null) self.destroy();
+    }
+
+    fn destroy(self: *XWaylandSurface) void {
+        removeItem(*XWaylandSurface, &self.comp.xwayland_surfaces, self);
+        self.comp.allocator.destroy(self);
+    }
+};
+
 const Toplevel = struct {
     comp: *Compositor,
-    resource: ws.xdg_toplevel,
-    xdg: ?*XdgSurface,
+    resource: ?ws.xdg_toplevel = null,
+    xdg: ?*XdgSurface = null,
+    x11: ?*xwl.Window = null,
+    x11_surface: ?*Surface = null,
     title: []u8 = &.{},
     app_id: []u8 = &.{},
     x: i32 = 0,
@@ -931,6 +990,26 @@ const Toplevel = struct {
     serial: u64 = 0,
     id_buffer: [24]u8 = undefined,
     decoration: ?ws.zxdg_toplevel_decoration_v1 = null,
+
+    fn surface(self: *const Toplevel) ?*Surface {
+        if (self.xdg) |xdg| return xdg.surface;
+        return self.x11_surface;
+    }
+
+    fn windowGeometry(self: *const Toplevel) Rect {
+        if (self.xdg) |xdg| return xdg.windowGeometry();
+        if (self.x11_surface) |s| if (s.mapped()) return .{ .width = s.logicalWidth(), .height = s.logicalHeight() };
+        if (self.x11) |win| return .{ .width = win.requested.width, .height = win.requested.height };
+        return .{};
+    }
+
+    fn sendClose(self: *Toplevel) void {
+        if (self.resource) |res| {
+            res.sendClose();
+        } else if (self.x11) |win| {
+            if (self.comp.xwayland) |x| x.closeWindow(win);
+        }
+    }
 
     fn handle(self: *Toplevel, _: ws.xdg_toplevel, request: ws.xdg_toplevel.Request) void {
         const allocator = self.comp.allocator;
@@ -961,15 +1040,26 @@ const Toplevel = struct {
             self.maximized = value;
             if (!value and self.floating == null) if (self.output orelse self.comp.primary()) |output| {
                 const u = output.usable;
-                self.floating = .{ .x = u.x + @divTrunc(u.width, 6), .y = u.y + @divTrunc(u.height, 6), .width = @divTrunc(u.width * 2, 3), .height = @divTrunc(u.height * 2, 3) };
+                if (self.x11) |win| {
+                    const w = std.math.clamp(win.requested.width, 64, u.width);
+                    const h = std.math.clamp(win.requested.height, 48, u.height);
+                    self.floating = .{ .x = u.x + @divTrunc(u.width - w, 2), .y = u.y + @divTrunc(u.height - h, 2), .width = w, .height = h };
+                } else {
+                    self.floating = .{ .x = u.x + @divTrunc(u.width, 6), .y = u.y + @divTrunc(u.height, 6), .width = @divTrunc(u.width * 2, 3), .height = @divTrunc(u.height * 2, 3) };
+                }
             };
             if (value) self.tile = .none;
         }
         if (change.fullscreen) |value| self.fullscreen = value;
-        if (self.xdg) |xdg| if (xdg.initial_sent) self.configure();
+        if (self.xdg) |xdg| {
+            if (xdg.initial_sent) self.configure();
+        } else if (self.x11 != null) {
+            self.configure();
+        }
     }
 
     fn dialog(self: *const Toplevel) bool {
+        if (self.x11) |win| if (win.isDialog()) return true;
         return self.parent != null or (self.max_size[0] > 0 and self.max_size[1] > 0 and self.min_size[0] == self.max_size[0] and self.min_size[1] == self.max_size[1]);
     }
 
@@ -992,7 +1082,7 @@ const Toplevel = struct {
             self.y = box.y;
             return;
         }
-        const geometry = if (self.xdg) |xdg| xdg.windowGeometry() else Rect{};
+        const geometry = self.windowGeometry();
         self.x = box.x + @divTrunc(box.width - geometry.width, 2);
         self.y = @max(box.y, box.y + @divTrunc(box.height - geometry.height, 2));
     }
@@ -1008,6 +1098,24 @@ const Toplevel = struct {
         var bits: u32 = 0;
         if (self.maximized and !self.fullscreen and !self.dialog() and self.tile == .none) bits |= 1;
         if (self.fullscreen) bits |= 2;
+        if (self.x11) |win| {
+            const target_w: i32 = if (width > 0) width else @max(1, win.requested.width);
+            const target_h: i32 = if (height > 0) height else @max(1, win.requested.height);
+            self.place();
+            if (!self.sized() and self.floating == null and win.has_position) {
+                self.x = win.requested.x;
+                self.y = win.requested.y;
+            }
+            if (!force) if (self.sent) |last| {
+                if (last.width == target_w and last.height == target_h and last.states == bits and last.activated == self.activated and win.x == self.x and win.y == self.y) return;
+            };
+            self.sent = .{ .width = target_w, .height = target_h, .states = bits, .activated = self.activated };
+            if (self.comp.xwayland) |x| {
+                x.configureWindow(win, self.x, self.y, target_w, target_h, bits & 1 != 0, bits & 2 != 0, self.activated);
+            }
+            self.comp.scheduleRepaint();
+            return;
+        }
         if (!force) if (self.sent) |last| {
             if (last.width == width and last.height == height and last.states == bits and last.activated == self.activated) return;
         };
@@ -1027,7 +1135,7 @@ const Toplevel = struct {
             count += 1;
         }
         if (self.decoration) |decoration| decoration.sendConfigure(ws.zxdg_toplevel_decoration_v1.Mode.client_side);
-        self.resource.sendConfigure(width, height, std.mem.sliceAsBytes(states[0..count]));
+        if (self.resource) |res| res.sendConfigure(width, height, std.mem.sliceAsBytes(states[0..count]));
         if (self.xdg) |xdg| xdg.sendConfigure();
         self.place();
         self.comp.scheduleRepaint();
@@ -1056,7 +1164,7 @@ const Toplevel = struct {
                 self.serial = comp.next_window;
                 self.workspace = comp.workspace;
             }
-            if (self.output) |output| if (self.xdg) |xdg| if (xdg.surface) |surface| output.enter(surface);
+            if (self.output) |output| if (self.surface()) |s| output.enter(s);
             comp.focus(self);
             comp.updateInhibition();
         } else {
@@ -1077,12 +1185,17 @@ const Toplevel = struct {
         comp.scheduleRepaint();
     }
 
-    fn destroyed(self: *Toplevel, _: ws.xdg_toplevel) void {
+    fn destroy(self: *Toplevel) void {
         self.mapChanged(false);
-        for (self.comp.surfaces.items) |surface| if (surface.xdg) |xdg| if (xdg.toplevel) |other| if (other.parent == self) {
+        for (self.comp.surfaces.items) |s| if (s.xdg) |xdg| if (xdg.toplevel) |other| if (other.parent == self) {
             other.parent = null;
         };
         if (self.xdg) |xdg| xdg.toplevel = null;
+        if (self.x11) |win| {
+            if (win.user_data == @as(?*anyopaque, @ptrCast(self))) win.user_data = null;
+            self.x11 = null;
+        }
+        self.x11_surface = null;
         if (self.comp.focused == self) self.comp.focused = null;
         if (self.comp.cycle_selected == self) self.comp.cycle_selected = null;
         if (self.comp.cycle_origin == self) self.comp.cycle_origin = null;
@@ -1090,6 +1203,10 @@ const Toplevel = struct {
         self.comp.allocator.free(self.app_id);
         if (self.decoration) |decoration| decoration.setHandler(Toplevel, self, null, null);
         self.comp.allocator.destroy(self);
+    }
+
+    fn destroyed(self: *Toplevel, _: ws.xdg_toplevel) void {
+        self.destroy();
     }
 };
 
@@ -1402,9 +1519,8 @@ const Layer = struct {
                 .width = @intFromFloat(@ceil(v[6] * s)),
                 .height = @intFromFloat(@ceil(v[7] * s)),
             };
-            const xdg = toplevel.xdg orelse continue;
-            const surface = xdg.surface orelse continue;
-            const geometry = xdg.windowGeometry();
+            const surface = toplevel.surface() orelse continue;
+            const geometry = toplevel.windowGeometry();
             if (geometry.width <= 0 or geometry.height <= 0) continue;
             const fx = dest_w / @as(f64, @floatFromInt(geometry.width));
             const fy = dest_h / @as(f64, @floatFromInt(geometry.height));
@@ -1756,7 +1872,7 @@ pub const Output = struct {
             const overlaps = root.x < area.x + area.width and root.y < area.y + area.height and root.x +| w > area.x and root.y +| h > area.y;
             if (overlaps or root.surface.entered == self) flushTree(root.surface, time);
             if (root.surface.layer) |layer| if (layer.output == self) for (layer.previews.items) |preview| {
-                if (preview.kind == .window) if (self.comp.findWindow(preview.id.slice())) |toplevel| if (toplevel.xdg) |xdg| if (xdg.surface) |surface| flushTree(surface, time);
+                if (preview.kind == .window) if (self.comp.findWindow(preview.id.slice())) |toplevel| if (toplevel.surface()) |surface| flushTree(surface, time);
             };
         }
         if (self.comp.drag) |drag| if (drag.icon) |icon| if (self.contains(self.comp.seat.pointer_x, self.comp.seat.pointer_y)) flushTree(icon, time);
@@ -2183,6 +2299,22 @@ const Seat = struct {
                 if (self.buttons == 0) self.comp.dragDrop();
             }
             return;
+        }
+        if (pressed and self.buttons == 0 and (code == 0x110 or code == 0x111)) {
+            if (self.keymap.map) |map| {
+                if (keyState(map, self.modifiers).active("Mod4")) {
+                    self.updatePointerFocus();
+                    if (self.comp.toplevelForSurface(self.pointer_focus)) |toplevel| {
+                        self.comp.super_alone = false;
+                        self.comp.focused_layer = null;
+                        self.comp.focus(toplevel);
+                        self.comp.updateKeyboardFocus();
+                        self.buttons += 1;
+                        self.comp.beginGrab(toplevel, if (code == 0x110) 0 else ws.xdg_toplevel.ResizeEdge.bottom_right);
+                        return;
+                    }
+                }
+            }
         }
         if (pressed) {
             if (self.buttons == 0) {
@@ -2773,7 +2905,7 @@ pub const Desk = struct {
                     args.out.current = comp.workspace;
                     args.out.windows.clearRetainingCapacity();
                     for (comp.toplevels.items) |toplevel| {
-                        const geometry = if (toplevel.xdg) |xdg| xdg.windowGeometry() else Rect{};
+                        const geometry = toplevel.windowGeometry();
                         var window: Window = .{ .workspace = toplevel.workspace, .x = toplevel.x, .y = toplevel.y, .width = geometry.width, .height = geometry.height };
                         window.id.set(toplevel.identifier());
                         window.title.set(toplevel.title);
@@ -2785,7 +2917,7 @@ pub const Desk = struct {
                     comp.focused_layer = null;
                     comp.focus(toplevel);
                 },
-                .close => |id| if (comp.findWindow(id)) |toplevel| toplevel.resource.sendClose(),
+                .close => |id| if (comp.findWindow(id)) |toplevel| toplevel.sendClose(),
                 .switch_workspace => |index| comp.switchWorkspace(index),
                 .move => |args| if (args.workspace < workspace_count) if (comp.findWindow(args.id)) |toplevel| {
                     toplevel.workspace = args.workspace;
@@ -2900,12 +3032,13 @@ fn goneAs(comptime Self: type, comptime T: type) fn (*Self, T) void {
     }.call;
 }
 
-const Clip = enum { core, control, primary };
+const Clip = enum { core, control, primary, xwayland };
 
 const DataSource = struct {
     comp: *Compositor,
     resource: wire.Resource,
     kind: Clip,
+    xwayland_primary: bool = false,
     mimes: std.ArrayList([]u8) = .empty,
     offers: std.ArrayList(*Offer) = .empty,
     actions: u32 = 0,
@@ -2943,6 +3076,7 @@ const DataSource = struct {
             .core => (ws.wl_data_source{ .resource = self.resource }).sendSend(mime_type, fd),
             .control => (ws.zwlr_data_control_source_v1{ .resource = self.resource }).sendSend(mime_type, fd),
             .primary => (ws.zwp_primary_selection_source_v1{ .resource = self.resource }).sendSend(mime_type, fd),
+            .xwayland => if (self.comp.xwayland) |x| x.receiveSelection(self.xwayland_primary, mime_type, fd),
         }
     }
 
@@ -2951,11 +3085,15 @@ const DataSource = struct {
             .core => (ws.wl_data_source{ .resource = self.resource }).sendCancelled(),
             .control => (ws.zwlr_data_control_source_v1{ .resource = self.resource }).sendCancelled(),
             .primary => (ws.zwp_primary_selection_source_v1{ .resource = self.resource }).sendCancelled(),
+            .xwayland => {},
         }
     }
 
     fn gone(self: *DataSource) void {
         const comp = self.comp;
+        for (&comp.xwayland_selection) |*slot| if (slot.* == self) {
+            slot.* = null;
+        };
         if (comp.drag) |*drag| if (drag.source == self) {
             drag.source = null;
             comp.endDrag();
@@ -3095,6 +3233,7 @@ const DataDevice = struct {
             .core => !primary,
             .primary => primary,
             .control => !primary or self.resource.version() >= 2,
+            .xwayland => false,
         };
     }
 
@@ -3103,6 +3242,7 @@ const DataDevice = struct {
             .control => self.offerTyped(ws.zwlr_data_control_device_v1, Offer.simpleRequest(ws.zwlr_data_control_offer_v1), source, primary),
             .core => self.offerTyped(ws.wl_data_device, Offer.coreRequest, source, false),
             .primary => self.offerTyped(ws.zwp_primary_selection_device_v1, Offer.simpleRequest(ws.zwp_primary_selection_offer_v1), source, false),
+            .xwayland => {},
         }
     }
 
@@ -3185,6 +3325,9 @@ const Compositor = struct {
     wallpaper: ?Image = null,
     wallpaper_texture: ?*Gpu.Texture = null,
     backdrop_texture: ?*Gpu.Texture = null,
+    xwayland: ?*xwl.XWayland = null,
+    xwayland_surfaces: std.ArrayList(*XWaylandSurface) = .empty,
+    xwayland_selection: [2]?*DataSource = .{ null, null },
 
     fn init(self: *Compositor, mode: Mode) !void {
         self.seat = .{ .comp = self };
@@ -3227,6 +3370,30 @@ const Compositor = struct {
         try self.expose(ws.wp_single_pixel_buffer_manager_v1, 1, singlePixelRequest);
         try self.expose(ws.wp_cursor_shape_manager_v1, 1, cursorShapeRequest);
         try self.expose(ws.xdg_activation_v1, 1, activationRequest);
+        _ = try server.createGlobalFiltered(&ws.xwayland_shell_v1.interface, 1, self, mainloop.erase(bindXwaylandShell), mainloop.erase(isXwaylandClient));
+        if (mode != .greeter) {
+            self.xwayland = xwl.XWayland.create(self.allocator, self.io, self.environ, server, .{
+                .context = self,
+                .window_map_request = mainloop.erase(x11MapRequest),
+                .window_mapped = mainloop.erase(x11WindowMapped),
+                .window_changed = mainloop.erase(x11WindowChanged),
+                .window_focus_request = mainloop.erase(x11FocusRequest),
+                .window_close_request = mainloop.erase(x11CloseRequest),
+                .window_move_resize = mainloop.erase(x11MoveResize),
+                .window_state_request = mainloop.erase(x11StateRequest),
+                .window_destroyed = mainloop.erase(x11WindowDestroyed),
+                .pair_surface_serial = mainloop.erase(x11PairWindowSerial),
+                .pair_surface_id = mainloop.erase(x11PairWindowId),
+                .repaint = mainloop.erase(scheduleRepaint),
+                .x11_selection_set = mainloop.erase(x11SelectionSet),
+                .x11_selection_clear = mainloop.erase(x11SelectionClear),
+                .wayland_selection_mimes = mainloop.erase(x11WaylandMimes),
+                .wayland_selection_send = mainloop.erase(x11WaylandSend),
+            }) catch |err| blk: {
+                if (mode == .session) std.log.warn("compositor: Xwayland unavailable ({s})", .{@errorName(err)});
+                break :blk null;
+            };
+        }
         for (self.outputs.items) |output| output.render();
         self.cursorChanged();
         self.started = true;
@@ -3242,7 +3409,16 @@ const Compositor = struct {
     }
 
     fn deinit(self: *Compositor) void {
+        if (self.xwayland) |x| {
+            self.xwayland = null;
+            x.destroy();
+        }
+        for (&self.xwayland_selection) |*slot| if (slot.*) |source| {
+            slot.* = null;
+            source.gone();
+        };
         self.server.disconnectAll();
+        self.xwayland_surfaces.deinit(self.allocator);
         if (self.renderer) |renderer| {
             if (self.wallpaper_texture) |texture| renderer.release(texture);
             self.wallpaper_texture = null;
@@ -3383,7 +3559,7 @@ const Compositor = struct {
         if (self.focused == toplevel) return;
         if (self.focused) |old| {
             old.activated = false;
-            if (old.xdg != null) old.configure();
+            if (old.xdg != null or old.x11 != null) old.configure();
         }
         self.focused = toplevel;
         if (toplevel) |new| if (new.workspace != self.workspace) {
@@ -3478,7 +3654,7 @@ const Compositor = struct {
             return true;
         }
         if (mods.alt and sym == keysyms.F4) {
-            if (self.focused) |toplevel| toplevel.resource.sendClose();
+            if (self.focused) |toplevel| toplevel.sendClose();
             return true;
         }
         if (mods.logo) {
@@ -3564,11 +3740,9 @@ const Compositor = struct {
             item.id.set(toplevel.identifier());
             item.app_id.set(toplevel.app_id);
             item.title.set(label);
-            if (toplevel.xdg) |xdg| {
-                const geometry = xdg.windowGeometry();
-                item.width = @intCast(@max(0, geometry.width));
-                item.height = @intCast(@max(0, geometry.height));
-            }
+            const geometry = toplevel.windowGeometry();
+            item.width = @intCast(@max(0, geometry.width));
+            item.height = @intCast(@max(0, geometry.height));
             item.selected = toplevel == self.cycle_selected;
             snapshot.len += 1;
         }
@@ -3598,7 +3772,10 @@ const Compositor = struct {
                 target = layer.surface;
                 break;
             };
-            if (target != self.seat.keyboard_focus) self.seat.focusSurface(target);
+            if (target != self.seat.keyboard_focus) {
+                self.seat.focusSurface(target);
+                if (self.xwayland) |x| x.focusWindow(null);
+            }
             return;
         }
         for ([_]u32{ 3, 2 }) |level| {
@@ -3611,7 +3788,7 @@ const Compositor = struct {
             if (layer.mapped and layer.current.interactivity != 0) target = layer.surface;
         };
         if (target == null) if (self.focused) |toplevel| {
-            if (toplevel.xdg) |xdg| target = xdg.surface;
+            target = toplevel.surface();
         };
         if (target) |focused| {
             var index = self.popups.items.len;
@@ -3625,6 +3802,8 @@ const Compositor = struct {
                 break;
             }
         }
+        const x11_focus: ?*xwl.Window = if (target) |s| (if (s.xwayland) |xws| xws.window else null) else null;
+        if (self.xwayland) |x| x.focusWindow(x11_focus);
         if (target == self.seat.keyboard_focus) return;
         self.seat.focusSurface(target);
         self.sendSelection();
@@ -3669,9 +3848,9 @@ const Compositor = struct {
     fn beginGrab(self: *Compositor, toplevel: *Toplevel, edges: u32) void {
         if (self.locked or toplevel.fullscreen or !toplevel.mapped or self.seat.buttons == 0) return;
         const pressed_on = self.seat.pointer_focus orelse return;
-        if (pressed_on.resource.client() != toplevel.resource.client()) return;
-        const xdg = toplevel.xdg orelse return;
-        const geometry = xdg.windowGeometry();
+        const toplevel_surface = toplevel.surface() orelse return;
+        if (pressed_on.resource.client() != toplevel_surface.resource.client()) return;
+        const geometry = toplevel.windowGeometry();
         const box: Rect = .{ .x = toplevel.x, .y = toplevel.y, .width = geometry.width, .height = geometry.height };
         self.grab = .{ .toplevel = toplevel, .edges = edges, .start = .{ self.seat.pointer_x, self.seat.pointer_y }, .box = box };
         toplevel.floating = box;
@@ -3789,9 +3968,9 @@ const Compositor = struct {
         };
         for (self.toplevels.items) |toplevel| {
             if (toplevel.workspace != self.workspace) continue;
-            const xdg = toplevel.xdg orelse continue;
-            const geometry = xdg.windowGeometry();
-            add(out, &count, xdg.surface, toplevel.x - geometry.x, toplevel.y - geometry.y);
+            const surface = toplevel.surface() orelse continue;
+            const geometry = toplevel.windowGeometry();
+            add(out, &count, surface, toplevel.x - geometry.x, toplevel.y - geometry.y);
         }
         const overview = self.overviewActive();
         for ([_]bool{ false, true }) |panel| for (self.layers.items) |layer| {
@@ -3806,6 +3985,24 @@ const Compositor = struct {
             const origin = popup.parentOrigin() orelse continue;
             const geometry = xdg.windowGeometry();
             add(out, &count, xdg.surface, origin[0] + popup.rect.x - geometry.x, origin[1] + popup.rect.y - geometry.y);
+        }
+        if (self.xwayland) |x| {
+            var or_windows: [64]*xwl.Window = undefined;
+            var or_count: usize = 0;
+            for (x.windows.items) |win| {
+                if (win.override_redirect and win.x11_mapped and or_count < or_windows.len) {
+                    or_windows[or_count] = win;
+                    or_count += 1;
+                }
+            }
+            std.mem.sort(*xwl.Window, or_windows[0..or_count], {}, struct {
+                fn lessThan(_: void, a: *xwl.Window, b: *xwl.Window) bool {
+                    return a.stack_order < b.stack_order;
+                }
+            }.lessThan);
+            for (or_windows[0..or_count]) |win| {
+                if (self.x11SurfaceFor(win)) |surface| add(out, &count, surface, win.x, win.y);
+            }
         }
         for (self.layers.items) |layer| {
             if (layer.mapped and layer.current.layer == 3) add(out, &count, layer.surface, layer.rect.x, layer.rect.y);
@@ -3827,6 +4024,18 @@ const Compositor = struct {
         return null;
     }
 
+    fn toplevelForSurface(_: *const Compositor, surface: ?*Surface) ?*Toplevel {
+        var root = surface;
+        while (root) |candidate| {
+            const sub = candidate.subsurface orelse break;
+            root = sub.parent;
+        }
+        const target = root orelse return null;
+        if (target.xdg) |xdg| return xdg.toplevel;
+        if (target.xwayland) |xws| if (xws.window) |win| if (win.user_data) |ptr| return @ptrCast(@alignCast(ptr));
+        return null;
+    }
+
     fn pointerPressed(self: *Compositor, surface: ?*Surface) void {
         var root = surface;
         while (root) |candidate| {
@@ -3841,6 +4050,14 @@ const Compositor = struct {
                 self.focus(toplevel);
                 self.updateKeyboardFocus();
             }
+        } else if (target.xwayland) |xws| {
+            self.dismissPopups();
+            if (xws.window) |win| if (win.user_data) |ptr| {
+                const toplevel: *Toplevel = @ptrCast(@alignCast(ptr));
+                self.focused_layer = null;
+                self.focus(toplevel);
+                self.updateKeyboardFocus();
+            };
         } else if (target.layer) |layer| {
             self.dismissPopups();
             if (layer.current.interactivity != 0) {
@@ -4139,8 +4356,7 @@ const Compositor = struct {
             var root = inhibitor.surface orelse continue;
             while (root.subsurface) |sub| root = sub.parent orelse break;
             if (!root.mapped()) continue;
-            const xdg = root.xdg orelse continue;
-            const toplevel = xdg.toplevel orelse continue;
+            const toplevel = self.toplevelForSurface(root) orelse continue;
             if (toplevel.mapped and toplevel.workspace == self.workspace) inhibited = true;
         };
         if (inhibited == self.idle_inhibited) return;
@@ -4469,8 +4685,7 @@ const Compositor = struct {
                 };
                 if (!known) return;
                 const surface = args.surface.data(Surface) orelse return;
-                const xdg = surface.xdg orelse return;
-                const toplevel = xdg.toplevel orelse return;
+                const toplevel = self.toplevelForSurface(surface) orelse return;
                 if (toplevel.mapped) {
                     self.focused_layer = null;
                     self.focus(toplevel);
@@ -4630,7 +4845,7 @@ const Compositor = struct {
             };
             for (self.toplevels.items) |toplevel| if (toplevel.output == output) {
                 toplevel.output = self.primary();
-                if (toplevel.output) |other| if (toplevel.xdg) |xdg| if (xdg.surface) |surface| other.enter(surface);
+                if (toplevel.output) |other| if (toplevel.surface()) |surface| other.enter(surface);
             };
             if (self.drm) |backend| backend.updateCursorHardware();
             self.seat.clampPointer();
@@ -4690,12 +4905,296 @@ const Compositor = struct {
     }
 
     fn setSelection(self: *Compositor, source: ?*DataSource, is_primary: bool) void {
+        const idx: usize = @intFromBool(is_primary);
         if (is_primary) self.primary_selection = source else self.selection = source;
         const focus_client = if (self.seat.keyboard_focus) |surface| surface.resource.client() else null;
         for (self.data_devices.items) |device| {
             if (!device.carries(is_primary)) continue;
             if (device.kind == .control or device.resource.client == focus_client) device.offer(source, is_primary);
         }
+        if (source == null or source.?.kind != .xwayland) {
+            if (self.xwayland_selection[idx]) |old| {
+                self.xwayland_selection[idx] = null;
+                old.gone();
+            }
+            if (self.xwayland) |x| x.waylandSelectionChanged(is_primary, source != null);
+        }
+    }
+
+    // ---- Xwayland Shell & WM Integration ----
+
+    fn isXwaylandClient(self: *Compositor, client: *wire.Client) bool {
+        return if (self.xwayland) |x| x.isClient(client) else false;
+    }
+
+    fn bindXwaylandShell(self: *Compositor, resource: wire.Resource) void {
+        (ws.xwayland_shell_v1{ .resource = resource }).setHandler(Compositor, self, xwaylandShellRequest, null);
+    }
+
+    fn xwaylandShellRequest(self: *Compositor, resource: ws.xwayland_shell_v1, request: ws.xwayland_shell_v1.Request) void {
+        switch (request) {
+            .destroy => {},
+            .get_xwayland_surface => |args| {
+                const surface = args.surface.data(Surface) orelse return;
+                if (surface.role != .none and surface.role != .xwayland) {
+                    return resource.postError(ws.xwayland_shell_v1.Error.role, "surface already has a role", .{});
+                }
+                if (surface.xwayland != null) {
+                    return resource.postError(ws.xwayland_shell_v1.Error.role, "surface already has an xwayland_surface", .{});
+                }
+                const xws = create(XWaylandSurface, self, .{ .comp = self, .resource = args.id, .surface = surface }) orelse return;
+                surface.role = .xwayland;
+                surface.xwayland = xws;
+                self.xwayland_surfaces.append(self.allocator, xws) catch |err| oom(err);
+                args.id.setHandler(XWaylandSurface, xws, XWaylandSurface.handle, XWaylandSurface.destroyed);
+            },
+        }
+    }
+
+    fn x11SurfaceFor(self: *const Compositor, win: *const xwl.Window) ?*Surface {
+        for (self.xwayland_surfaces.items) |xws| if (xws.window == win) return xws.surface;
+        return null;
+    }
+
+    fn x11LinkSurface(self: *Compositor, win: *xwl.Window, xws: *XWaylandSurface) void {
+        // Detach any previously associated surface for this window
+        for (self.xwayland_surfaces.items) |other| if (other != xws and other.window == win) {
+            other.window = null;
+        };
+        xws.window = win;
+        if (win.user_data) |ptr| {
+            const toplevel: *Toplevel = @ptrCast(@alignCast(ptr));
+            toplevel.x11_surface = xws.surface;
+        }
+        if (xws.surface) |s| if (self.focusedOutput()) |output| output.enter(s);
+        self.x11SurfaceCommitted(win);
+    }
+
+    fn x11PairBySerial(self: *Compositor, xws: *XWaylandSurface, serial: u64) void {
+        const x = self.xwayland orelse return;
+        for (x.windows.items) |win| {
+            if (win.surface_serial == serial and serial != 0) {
+                self.x11LinkSurface(win, xws);
+                return;
+            }
+        }
+    }
+
+    fn x11PairWindowSerial(self: *Compositor, win: *xwl.Window, serial: u64) void {
+        if (serial == 0) return;
+        for (self.xwayland_surfaces.items) |xws| {
+            if (xws.serial == serial) {
+                self.x11LinkSurface(win, xws);
+                return;
+            }
+        }
+    }
+
+    fn x11PairWindowId(self: *Compositor, win: *xwl.Window, surface_id: u32) void {
+        const x = self.xwayland orelse return;
+        const client = x.wl_client orelse return;
+        const wl_surf = client.findObject(surface_id, ws.wl_surface) orelse return;
+        const surface = wl_surf.data(Surface) orelse return;
+        self.x11LinkLegacySurface(win, surface);
+    }
+
+    fn x11TryPairLegacy(self: *Compositor, surface: *Surface) void {
+        const x = self.xwayland orelse return;
+        if (!x.isClient(surface.resource.client())) return;
+        if (surface.role != .none) return;
+        const sid = surface.resource.resource.id;
+        for (x.windows.items) |win| {
+            if (win.surface_id == sid and self.x11SurfaceFor(win) == null) {
+                self.x11LinkLegacySurface(win, surface);
+                return;
+            }
+        }
+    }
+
+    fn x11LinkLegacySurface(self: *Compositor, win: *xwl.Window, surface: *Surface) void {
+        if (surface.role != .none and surface.role != .xwayland) return;
+        const xws = surface.xwayland orelse blk: {
+            const created = create(XWaylandSurface, self, .{ .comp = self, .surface = surface }) orelse return;
+            surface.role = .xwayland;
+            surface.xwayland = created;
+            self.xwayland_surfaces.append(self.allocator, created) catch |err| oom(err);
+            break :blk created;
+        };
+        self.x11LinkSurface(win, xws);
+    }
+
+    fn x11DetachSurface(self: *Compositor, win: *xwl.Window, xws: *XWaylandSurface) void {
+        if (win.user_data) |ptr| {
+            const toplevel: *Toplevel = @ptrCast(@alignCast(ptr));
+            if (toplevel.x11_surface == xws.surface) {
+                toplevel.x11_surface = null;
+                toplevel.mapChanged(false);
+            }
+        }
+        self.scheduleRepaint();
+    }
+
+    fn x11SurfaceCommitted(self: *Compositor, win: *xwl.Window) void {
+        const surface = self.x11SurfaceFor(win);
+        if (win.user_data) |ptr| {
+            const toplevel: *Toplevel = @ptrCast(@alignCast(ptr));
+            toplevel.x11_surface = surface;
+            const should_map = win.x11_mapped and surface != null and surface.?.mapped();
+            toplevel.mapChanged(should_map);
+            if (toplevel.mapped and toplevel.dialog()) {
+                const before = [2]i32{ toplevel.x, toplevel.y };
+                toplevel.place();
+                if (before[0] != toplevel.x or before[1] != toplevel.y) toplevel.reconfigure(false);
+            }
+        } else if (win.override_redirect) {
+            self.scheduleRepaint();
+        }
+    }
+
+    fn x11SyncMetadata(self: *Compositor, toplevel: *Toplevel, win: *const xwl.Window) void {
+        if (!std.mem.eql(u8, toplevel.title, win.title)) {
+            self.allocator.free(toplevel.title);
+            toplevel.title = self.allocator.dupe(u8, win.title) catch |err| oom(err);
+        }
+        if (!std.mem.eql(u8, toplevel.app_id, win.app_id)) {
+            self.allocator.free(toplevel.app_id);
+            toplevel.app_id = self.allocator.dupe(u8, win.app_id) catch |err| oom(err);
+        }
+        toplevel.min_size = win.min_size;
+        toplevel.max_size = win.max_size;
+    }
+
+    fn x11MapRequest(self: *Compositor, win: *xwl.Window) void {
+        const toplevel: *Toplevel = if (win.user_data) |ptr|
+            @ptrCast(@alignCast(ptr))
+        else blk: {
+            const created = create(Toplevel, self, .{
+                .comp = self,
+                .x11 = win,
+                .x11_surface = self.x11SurfaceFor(win),
+                .output = self.focusedOutput(),
+                .maximized = !win.isDialog(),
+                .fullscreen = win.fullscreen,
+            }) orelse return;
+            win.user_data = created;
+            break :blk created;
+        };
+        self.x11SyncMetadata(toplevel, win);
+        if (win.isDialog()) toplevel.maximized = false;
+        if (win.fullscreen) toplevel.fullscreen = true;
+        toplevel.reconfigure(true);
+    }
+
+    fn x11WindowMapped(self: *Compositor, win: *xwl.Window, mapped: bool) void {
+        if (win.user_data) |ptr| {
+            const toplevel: *Toplevel = @ptrCast(@alignCast(ptr));
+            if (mapped) {
+                self.x11SurfaceCommitted(win);
+            } else {
+                toplevel.mapChanged(false);
+            }
+        } else if (win.override_redirect) {
+            self.scheduleRepaint();
+        }
+    }
+
+    fn x11WindowChanged(self: *Compositor, win: *xwl.Window) void {
+        if (win.user_data) |ptr| {
+            const toplevel: *Toplevel = @ptrCast(@alignCast(ptr));
+            self.x11SyncMetadata(toplevel, win);
+            if (win.isDialog() and toplevel.maximized and toplevel.floating == null) {
+                toplevel.maximized = false;
+                toplevel.reconfigure(false);
+            } else if (!toplevel.maximized and !toplevel.fullscreen and toplevel.tile == .none) {
+                toplevel.floating = .{ .x = win.x, .y = win.y, .width = win.width, .height = win.height };
+                toplevel.x = win.x;
+                toplevel.y = win.y;
+            }
+            self.scheduleRepaint();
+        }
+    }
+
+    fn x11FocusRequest(self: *Compositor, win: *xwl.Window) void {
+        if (win.user_data) |ptr| {
+            const toplevel: *Toplevel = @ptrCast(@alignCast(ptr));
+            if (toplevel.mapped) {
+                self.focused_layer = null;
+                self.focus(toplevel);
+            }
+        }
+    }
+
+    fn x11CloseRequest(_: *Compositor, win: *xwl.Window) void {
+        if (win.user_data) |ptr| {
+            const toplevel: *Toplevel = @ptrCast(@alignCast(ptr));
+            toplevel.sendClose();
+        }
+    }
+
+    fn x11MoveResize(self: *Compositor, win: *xwl.Window, edges: u32) void {
+        if (win.user_data) |ptr| {
+            const toplevel: *Toplevel = @ptrCast(@alignCast(ptr));
+            self.beginGrab(toplevel, edges);
+        }
+    }
+
+    fn x11StateRequest(_: *Compositor, win: *xwl.Window, change: xwl.StateChange) void {
+        if (win.user_data) |ptr| {
+            const toplevel: *Toplevel = @ptrCast(@alignCast(ptr));
+            toplevel.requestState(.{ .maximized = change.maximized, .fullscreen = change.fullscreen });
+        }
+    }
+
+    fn x11WindowDestroyed(self: *Compositor, win: *xwl.Window) void {
+        for (self.xwayland_surfaces.items) |xws| if (xws.window == win) {
+            xws.window = null;
+        };
+        if (win.user_data) |ptr| {
+            const toplevel: *Toplevel = @ptrCast(@alignCast(ptr));
+            win.user_data = null;
+            toplevel.destroy();
+        }
+        self.scheduleRepaint();
+    }
+
+    fn x11SelectionSet(self: *Compositor, is_primary: bool, mimes: []const []const u8) void {
+        const idx: usize = @intFromBool(is_primary);
+        const current = if (is_primary) self.primary_selection else self.selection;
+        if (current) |old| if (old.kind != .xwayland) old.cancel();
+        if (self.xwayland_selection[idx]) |old| {
+            self.xwayland_selection[idx] = null;
+            old.gone();
+        }
+        const source = create(DataSource, self, .{
+            .comp = self,
+            .resource = .{ .client = undefined, .id = 0 },
+            .kind = .xwayland,
+            .xwayland_primary = is_primary,
+        }) orelse return;
+        for (mimes) |mime| source.addMime(mime);
+        self.xwayland_selection[idx] = source;
+        self.setSelection(source, is_primary);
+    }
+
+    fn x11SelectionClear(self: *Compositor, is_primary: bool) void {
+        const idx: usize = @intFromBool(is_primary);
+        const current = if (is_primary) self.primary_selection else self.selection;
+        if (current != null and current == self.xwayland_selection[idx]) {
+            self.setSelection(null, is_primary);
+        }
+    }
+
+    fn x11WaylandMimes(self: *Compositor, is_primary: bool) []const []const u8 {
+        const source = (if (is_primary) self.primary_selection else self.selection) orelse return &.{};
+        if (source.kind == .xwayland) return &.{};
+        return source.mimes.items;
+    }
+
+    fn x11WaylandSend(self: *Compositor, is_primary: bool, mime: []const u8, fd: linux.fd_t) bool {
+        const source = (if (is_primary) self.primary_selection else self.selection) orelse return false;
+        if (source.kind == .xwayland) return false;
+        source.send(mime, fd);
+        return true;
     }
 };
 
@@ -5431,6 +5930,7 @@ pub const Handle = struct {
     env_ready: std.Io.Event = .unset,
     failed: bool = false,
     socket: mainloop.Text(32) = .{},
+    display: mainloop.Text(16) = .{},
     snapshot_lock: std.Io.Mutex = .init,
     snapshot: []u32 = &.{},
     desk: *Desk = undefined,
@@ -5459,6 +5959,7 @@ pub const Handle = struct {
             allocator.free(self.snapshot);
         }
         try environ.put("WAYLAND_DISPLAY", self.socket.slice());
+        if (self.display.len > 0) try environ.put("DISPLAY", self.display.slice());
         self.env_ready.set(io);
         try loop.setShared(Desk.key, self.desk);
         return self;
@@ -5508,6 +6009,7 @@ pub const Handle = struct {
         defer self.desk.shutdown();
         try comp.init(self.mode);
         self.socket.set(try server.addSocketAuto());
+        if (comp.xwayland) |x| self.display.set(x.display());
         self.desk.mutex.lockUncancelable(self.io);
         self.desk.comp = &comp;
         self.desk.mutex.unlock(self.io);
@@ -6468,4 +6970,608 @@ test "GNOME pressure timeout includes its boundary and handles input timestamp r
     try std.testing.expectEqual(@as(f64, 20), pressure.total);
     try std.testing.expect(!pressure.hit(std.testing.allocator, true, -10, 0, 501));
     try std.testing.expectEqual(@as(f64, 20), pressure.total);
+}
+
+const TestX11Client = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    fd: linux.fd_t,
+    info: xwl.x11.SetupInfo,
+    next_xid: u32 = 1,
+    seq: u16 = 0,
+    events: std.ArrayList([32]u8) = .empty,
+
+    fn connect(allocator: std.mem.Allocator, io: std.Io, display: []const u8) !TestX11Client {
+        if (display.len < 2 or display[0] != ':') return error.InvalidDisplay;
+        var path_buf: [64]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buf, "/tmp/.X11-unix/X{s}", .{display[1..]});
+        const addr = try std.Io.net.UnixAddress.init(path);
+        const stream = try addr.connect(io);
+        const fd = stream.socket.handle;
+        errdefer std.Io.File.close(.{ .handle = fd, .flags = .{ .nonblocking = false } }, io);
+
+        const req = xwl.x11.setupRequest();
+        try writeAll(fd, &req);
+
+        var hdr: [8]u8 = undefined;
+        try readExact(fd, &hdr);
+        const additional = @as(usize, xwl.x11.readU16(&hdr, 6)) * 4;
+        const full = try allocator.alloc(u8, 8 + additional);
+        defer allocator.free(full);
+        @memcpy(full[0..8], &hdr);
+        try readExact(fd, full[8..]);
+        const info = try xwl.x11.parseSetup(full);
+        return .{ .allocator = allocator, .io = io, .fd = fd, .info = info };
+    }
+
+    fn deinit(self: *TestX11Client) void {
+        self.events.deinit(self.allocator);
+        std.Io.File.close(.{ .handle = self.fd, .flags = .{ .nonblocking = false } }, self.io);
+    }
+
+    fn writeAll(fd: linux.fd_t, bytes: []const u8) !void {
+        var off: usize = 0;
+        while (off < bytes.len) {
+            const rc = linux.write(fd, bytes[off..].ptr, bytes.len - off);
+            switch (linux.errno(rc)) {
+                .SUCCESS => {
+                    if (rc == 0) return error.EndOfStream;
+                    off += rc;
+                },
+                .INTR => continue,
+                else => return error.IoFailed,
+            }
+        }
+    }
+
+    fn readExact(fd: linux.fd_t, out: []u8) !void {
+        var off: usize = 0;
+        while (off < out.len) {
+            var pfd = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+            const prc = linux.poll(&pfd, 1, 5000);
+            if (linux.errno(prc) == .INTR) continue;
+            if (linux.errno(prc) != .SUCCESS or prc == 0) return error.Timeout;
+            const rc = linux.read(fd, out[off..].ptr, out.len - off);
+            switch (linux.errno(rc)) {
+                .SUCCESS => {
+                    if (rc == 0) return error.EndOfStream;
+                    off += rc;
+                },
+                .INTR => continue,
+                else => return error.IoFailed,
+            }
+        }
+    }
+
+    fn allocXid(self: *TestX11Client) u32 {
+        const id = self.info.resource_id_base | (self.next_xid & self.info.resource_id_mask);
+        self.next_xid +%= 1;
+        return id;
+    }
+
+    fn waitReply(self: *TestX11Client, expected_seq: u16) ![]u8 {
+        while (true) {
+            var packet: [32]u8 = undefined;
+            try readExact(self.fd, &packet);
+            const code = packet[0] & 0x7f;
+            if (code == 1) {
+                const extra = @as(usize, xwl.x11.readU32(&packet, 4)) * 4;
+                const reply = try self.allocator.alloc(u8, 32 + extra);
+                @memcpy(reply[0..32], &packet);
+                if (extra > 0) try readExact(self.fd, reply[32..]);
+                if (xwl.x11.readU16(reply, 2) == expected_seq) return reply;
+                self.allocator.free(reply);
+            } else if (code == 0) {
+                if (xwl.x11.readU16(&packet, 2) == expected_seq) return error.X11Error;
+            } else {
+                try self.events.append(self.allocator, packet);
+            }
+        }
+    }
+
+    fn nextEvent(self: *TestX11Client, timeout_ms: i32) !?[32]u8 {
+        if (self.events.items.len > 0) return self.events.orderedRemove(0);
+        var pfd = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
+        const rc = linux.poll(&pfd, 1, timeout_ms);
+        if (linux.errno(rc) != .SUCCESS or rc == 0) return null;
+        var packet: [32]u8 = undefined;
+        try readExact(self.fd, &packet);
+        const code = packet[0] & 0x7f;
+        if (code == 1) {
+            const extra = @as(usize, xwl.x11.readU32(&packet, 4)) * 4;
+            if (extra > 0) {
+                const skip = try self.allocator.alloc(u8, extra);
+                defer self.allocator.free(skip);
+                try readExact(self.fd, skip);
+            }
+            return null;
+        }
+        return packet;
+    }
+
+    fn internAtom(self: *TestX11Client, name: []const u8) !u32 {
+        const pad = xwl.x11.pad4(name.len);
+        const words: u16 = @intCast((8 + name.len + pad) / 4);
+        var hdr: [8]u8 = @splat(0);
+        hdr[0] = xwl.x11.OP_INTERN_ATOM;
+        xwl.x11.writeU16(&hdr, 2, words);
+        xwl.x11.writeU16(&hdr, 4, @intCast(name.len));
+        try writeAll(self.fd, &hdr);
+        try writeAll(self.fd, name);
+        const zeros = [3]u8{ 0, 0, 0 };
+        if (pad > 0) try writeAll(self.fd, zeros[0..pad]);
+        self.seq +%= 1;
+        const reply = try self.waitReply(self.seq);
+        defer self.allocator.free(reply);
+        return xwl.x11.readU32(reply, 8);
+    }
+
+    fn createWindow(self: *TestX11Client, x: i16, y: i16, w: u16, h: u16, bg_pixel: u32, override_redirect: bool, event_mask: u32) !u32 {
+        const wid = self.allocXid();
+        var values: [3]u32 = undefined;
+        var mask: u32 = xwl.x11.ATTR_BACK_PIXEL;
+        var count: usize = 0;
+        values[count] = bg_pixel;
+        count += 1;
+        if (override_redirect) {
+            mask |= xwl.x11.ATTR_OVERRIDE_REDIRECT;
+            values[count] = 1;
+            count += 1;
+        }
+        if (event_mask != 0) {
+            mask |= xwl.x11.ATTR_EVENT_MASK;
+            values[count] = event_mask;
+            count += 1;
+        }
+        var hdr: [32]u8 = @splat(0);
+        hdr[0] = xwl.x11.OP_CREATE_WINDOW;
+        hdr[1] = self.info.root_depth;
+        xwl.x11.writeU16(&hdr, 2, @intCast(8 + count));
+        xwl.x11.writeU32(&hdr, 4, wid);
+        xwl.x11.writeU32(&hdr, 8, self.info.root);
+        xwl.x11.writeI16(&hdr, 12, x);
+        xwl.x11.writeI16(&hdr, 14, y);
+        xwl.x11.writeU16(&hdr, 16, w);
+        xwl.x11.writeU16(&hdr, 18, h);
+        xwl.x11.writeU16(&hdr, 22, xwl.x11.CLASS_INPUT_OUTPUT);
+        xwl.x11.writeU32(&hdr, 24, self.info.root_visual);
+        xwl.x11.writeU32(&hdr, 28, mask);
+        try writeAll(self.fd, &hdr);
+        for (values[0..count]) |v| {
+            var b: [4]u8 = undefined;
+            xwl.x11.writeU32(&b, 0, v);
+            try writeAll(self.fd, &b);
+        }
+        self.seq +%= 1;
+        return wid;
+    }
+
+    fn mapWindow(self: *TestX11Client, wid: u32) !void {
+        var req: [8]u8 = @splat(0);
+        req[0] = xwl.x11.OP_MAP_WINDOW;
+        xwl.x11.writeU16(&req, 2, 2);
+        xwl.x11.writeU32(&req, 4, wid);
+        try writeAll(self.fd, &req);
+        self.seq +%= 1;
+    }
+
+    fn destroyWindow(self: *TestX11Client, wid: u32) !void {
+        var req: [8]u8 = @splat(0);
+        req[0] = xwl.x11.OP_DESTROY_WINDOW;
+        xwl.x11.writeU16(&req, 2, 2);
+        xwl.x11.writeU32(&req, 4, wid);
+        try writeAll(self.fd, &req);
+        self.seq +%= 1;
+    }
+
+    fn changeProperty(self: *TestX11Client, wid: u32, prop: u32, prop_type: u32, format: u8, data: []const u8) !void {
+        const unit: usize = format / 8;
+        const pad = xwl.x11.pad4(data.len);
+        var hdr: [24]u8 = @splat(0);
+        hdr[0] = xwl.x11.OP_CHANGE_PROPERTY;
+        hdr[1] = xwl.x11.PROP_REPLACE;
+        xwl.x11.writeU16(&hdr, 2, @intCast((24 + data.len + pad) / 4));
+        xwl.x11.writeU32(&hdr, 4, wid);
+        xwl.x11.writeU32(&hdr, 8, prop);
+        xwl.x11.writeU32(&hdr, 12, prop_type);
+        hdr[16] = format;
+        xwl.x11.writeU32(&hdr, 20, @intCast(data.len / unit));
+        try writeAll(self.fd, &hdr);
+        if (data.len > 0) try writeAll(self.fd, data);
+        const zeros = [3]u8{ 0, 0, 0 };
+        if (pad > 0) try writeAll(self.fd, zeros[0..pad]);
+        self.seq +%= 1;
+    }
+
+    fn getProperty(self: *TestX11Client, wid: u32, prop: u32) ![]u8 {
+        var req: [24]u8 = @splat(0);
+        req[0] = xwl.x11.OP_GET_PROPERTY;
+        xwl.x11.writeU16(&req, 2, 6);
+        xwl.x11.writeU32(&req, 4, wid);
+        xwl.x11.writeU32(&req, 8, prop);
+        xwl.x11.writeU32(&req, 20, 1024);
+        try writeAll(self.fd, &req);
+        self.seq +%= 1;
+        const reply = try self.waitReply(self.seq);
+        defer self.allocator.free(reply);
+        const format = reply[1];
+        const value_len = xwl.x11.readU32(reply, 16);
+        const unit: usize = format / 8;
+        const byte_len = @as(usize, value_len) * unit;
+        if (unit == 0 or 32 + byte_len > reply.len) return try self.allocator.dupe(u8, "");
+        return try self.allocator.dupe(u8, reply[32 .. 32 + byte_len]);
+    }
+
+    fn fillRect(self: *TestX11Client, wid: u32, pixel: u32, w: u16, h: u16) !void {
+        const gc = self.allocXid();
+        var create_gc: [20]u8 = @splat(0);
+        create_gc[0] = xwl.x11.OP_CREATE_GC;
+        xwl.x11.writeU16(&create_gc, 2, 5);
+        xwl.x11.writeU32(&create_gc, 4, gc);
+        xwl.x11.writeU32(&create_gc, 8, wid);
+        xwl.x11.writeU32(&create_gc, 12, 1 << 2); // GCForeground
+        xwl.x11.writeU32(&create_gc, 16, pixel);
+        try writeAll(self.fd, &create_gc);
+        self.seq +%= 1;
+
+        var fill: [20]u8 = @splat(0);
+        fill[0] = xwl.x11.OP_POLY_FILL_RECTANGLE;
+        xwl.x11.writeU16(&fill, 2, 5);
+        xwl.x11.writeU32(&fill, 4, wid);
+        xwl.x11.writeU32(&fill, 8, gc);
+        xwl.x11.writeU16(&fill, 16, w);
+        xwl.x11.writeU16(&fill, 18, h);
+        try writeAll(self.fd, &fill);
+        self.seq +%= 1;
+    }
+
+    fn setSelectionOwner(self: *TestX11Client, owner: u32, selection: u32) !void {
+        var req: [16]u8 = @splat(0);
+        req[0] = xwl.x11.OP_SET_SELECTION_OWNER;
+        xwl.x11.writeU16(&req, 2, 4);
+        xwl.x11.writeU32(&req, 4, owner);
+        xwl.x11.writeU32(&req, 8, selection);
+        try writeAll(self.fd, &req);
+        self.seq +%= 1;
+    }
+
+    fn convertSelection(self: *TestX11Client, requestor: u32, selection: u32, target: u32, prop: u32) !void {
+        var req: [24]u8 = @splat(0);
+        req[0] = xwl.x11.OP_CONVERT_SELECTION;
+        xwl.x11.writeU16(&req, 2, 6);
+        xwl.x11.writeU32(&req, 4, requestor);
+        xwl.x11.writeU32(&req, 8, selection);
+        xwl.x11.writeU32(&req, 12, target);
+        xwl.x11.writeU32(&req, 16, prop);
+        try writeAll(self.fd, &req);
+        self.seq +%= 1;
+    }
+
+    fn sendSelectionNotify(self: *TestX11Client, requestor: u32, selection: u32, target: u32, prop: u32, time: u32) !void {
+        var hdr: [12]u8 = @splat(0);
+        hdr[0] = xwl.x11.OP_SEND_EVENT;
+        xwl.x11.writeU16(&hdr, 2, 11);
+        xwl.x11.writeU32(&hdr, 4, requestor);
+        var ev: [32]u8 = @splat(0);
+        ev[0] = xwl.x11.EV_SELECTION_NOTIFY;
+        xwl.x11.writeU32(&ev, 4, time);
+        xwl.x11.writeU32(&ev, 8, requestor);
+        xwl.x11.writeU32(&ev, 12, selection);
+        xwl.x11.writeU32(&ev, 16, target);
+        xwl.x11.writeU32(&ev, 20, prop);
+        try writeAll(self.fd, &hdr);
+        try writeAll(self.fd, &ev);
+        self.seq +%= 1;
+    }
+};
+
+test "Xwayland launches lazily, renders X11 windows, reports metadata and closes via WM_DELETE_WINDOW" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var env: TestEnv = .{};
+    try env.start(allocator, "xwl-basic");
+    defer env.stop();
+
+    const display = env.environment.get("DISPLAY") orelse return error.SkipZigTest;
+    var xclient = try TestX11Client.connect(allocator, io, display);
+    defer xclient.deinit();
+
+    const wm_protocols = try xclient.internAtom("WM_PROTOCOLS");
+    const wm_delete = try xclient.internAtom("WM_DELETE_WINDOW");
+    const net_wm_name = try xclient.internAtom("_NET_WM_NAME");
+    const utf8_string = try xclient.internAtom("UTF8_STRING");
+
+    const wid = try xclient.createWindow(0, 0, 320, 240, 0x00ff00, false, xwl.x11.MASK_EXPOSURE | xwl.x11.MASK_STRUCTURE_NOTIFY);
+    try xclient.changeProperty(wid, net_wm_name, utf8_string, 8, "Hello X11");
+    try xclient.changeProperty(wid, xwl.x11.ATOM_WM_CLASS, xwl.x11.ATOM_STRING, 8, "xterm\x00XTerm\x00");
+    var proto_bytes: [4]u8 = undefined;
+    xwl.x11.writeU32(&proto_bytes, 0, wm_delete);
+    try xclient.changeProperty(wid, wm_protocols, xwl.x11.ATOM_ATOM, 32, &proto_bytes);
+    try xclient.mapWindow(wid);
+
+    // Wait for WM to configure & map, then fill bright green
+    const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
+    while (std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
+        if (try xclient.nextEvent(20)) |ev| {
+            const code = ev[0] & 0x7f;
+            if (code == xwl.x11.EV_EXPOSE or code == xwl.x11.EV_CONFIGURE_NOTIFY) {
+                try xclient.fillRect(wid, 0x00ff00, 1280, 720);
+            }
+        }
+        if (env.handle.pixel(200, 200) == 0xff00ff00) break;
+    }
+    try std.testing.expectEqual(@as(u32, 0xff00ff00), env.handle.pixel(200, 200));
+
+    // Verify Desk snapshot exposes title, app_id and maximized geometry
+    const desk = env.loop.getShared(Desk, Desk.key).?;
+    var snap: Desk.Snapshot = .{};
+    defer snap.deinit(allocator);
+    const meta_deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 2_000_000;
+    while (std.Io.Clock.awake.now(io).toMicroseconds() < meta_deadline) {
+        try std.testing.expect(desk.call(.{ .snapshot = .{ .allocator = allocator, .out = &snap } }));
+        if (snap.windows.items.len == 1 and std.mem.eql(u8, snap.windows.items[0].title.slice(), "Hello X11") and std.mem.eql(u8, snap.windows.items[0].app_id.slice(), "XTerm")) break;
+        io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try std.testing.expectEqual(@as(usize, 1), snap.windows.items.len);
+    try std.testing.expectEqualStrings("Hello X11", snap.windows.items[0].title.slice());
+    try std.testing.expectEqualStrings("XTerm", snap.windows.items[0].app_id.slice());
+    try std.testing.expectEqual(@as(i32, 1280), snap.windows.items[0].width);
+    try std.testing.expectEqual(@as(i32, 720), snap.windows.items[0].height);
+
+    // Close via Desk and confirm WM_DELETE_WINDOW arrives
+    var id_copy: mainloop.Text(128) = .{};
+    id_copy.set(snap.windows.items[0].id.slice());
+    try std.testing.expect(desk.call(.{ .close = id_copy.slice() }));
+
+    var got_delete = false;
+    const close_deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 3_000_000;
+    while (!got_delete and std.Io.Clock.awake.now(io).toMicroseconds() < close_deadline) {
+        if (try xclient.nextEvent(20)) |ev| {
+            if ((ev[0] & 0x7f) == xwl.x11.EV_CLIENT_MESSAGE and xwl.x11.readU32(&ev, 8) == wm_protocols and xwl.x11.readU32(&ev, 12) == wm_delete) {
+                got_delete = true;
+            }
+        }
+    }
+    try std.testing.expect(got_delete);
+
+    try xclient.destroyWindow(wid);
+    const gone_deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 3_000_000;
+    while (std.Io.Clock.awake.now(io).toMicroseconds() < gone_deadline) {
+        try std.testing.expect(desk.call(.{ .snapshot = .{ .allocator = allocator, .out = &snap } }));
+        if (snap.windows.items.len == 0) break;
+        io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try std.testing.expectEqual(@as(usize, 0), snap.windows.items.len);
+}
+
+test "Xwayland places override-redirect popups and delivers pointer clicks" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var env: TestEnv = .{};
+    try env.start(allocator, "xwl-popup");
+    defer env.stop();
+
+    const display = env.environment.get("DISPLAY") orelse return error.SkipZigTest;
+    var xclient = try TestX11Client.connect(allocator, io, display);
+    defer xclient.deinit();
+
+    var wl_client: TestClient = undefined;
+    try wl_client.connect(allocator, &env.environment);
+    defer wl_client.deinit();
+
+    const main_win = try xclient.createWindow(0, 0, 400, 400, 0x0000ff, false, xwl.x11.MASK_EXPOSURE | xwl.x11.MASK_BUTTON_PRESS | xwl.x11.MASK_BUTTON_RELEASE);
+    try xclient.mapWindow(main_win);
+    const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
+    while (std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
+        if (try xclient.nextEvent(20)) |ev| {
+            if ((ev[0] & 0x7f) == xwl.x11.EV_EXPOSE) try xclient.fillRect(main_win, 0x0000ff, 1280, 720);
+        }
+        if (env.handle.pixel(200, 200) == 0xff0000ff) break;
+    }
+    try std.testing.expectEqual(@as(u32, 0xff0000ff), env.handle.pixel(200, 200));
+
+    // Create an override-redirect popup at (100, 80) 120x60 filled red
+    const popup_win = try xclient.createWindow(100, 80, 120, 60, 0xff0000, true, xwl.x11.MASK_EXPOSURE);
+    try xclient.mapWindow(popup_win);
+    const pop_deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 5_000_000;
+    while (std.Io.Clock.awake.now(io).toMicroseconds() < pop_deadline) {
+        if (try xclient.nextEvent(20)) |ev| {
+            if ((ev[0] & 0x7f) == xwl.x11.EV_EXPOSE and xwl.x11.readU32(&ev, 4) == popup_win) {
+                try xclient.fillRect(popup_win, 0xff0000, 120, 60);
+            }
+        }
+        if (env.handle.pixel(150, 110) == 0xffff0000) break;
+    }
+    try std.testing.expectEqual(@as(u32, 0xffff0000), env.handle.pixel(150, 110));
+    try std.testing.expectEqual(@as(u32, 0xff0000ff), env.handle.pixel(10, 10));
+
+    try xclient.destroyWindow(popup_win);
+    const unpop_deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 3_000_000;
+    while (env.handle.pixel(150, 110) != 0xff0000ff and std.Io.Clock.awake.now(io).toMicroseconds() < unpop_deadline) {
+        io.sleep(.fromMilliseconds(10), .awake) catch {};
+    }
+    try std.testing.expectEqual(@as(u32, 0xff0000ff), env.handle.pixel(150, 110));
+
+    // Send a click via virtual pointer and confirm ButtonPress arrives at X11 client
+    const virtual = wl_client.pointers.?.create_virtual_pointer(null);
+    defer virtual.destroy();
+    virtual.motion_absolute(1, 200, 200, 1280, 720);
+    virtual.frame();
+    virtual.button(2, 0x110, 1);
+    virtual.frame();
+    virtual.button(3, 0x110, 0);
+    virtual.frame();
+    try wl_client.conn.roundtrip();
+
+    var got_press = false;
+    var got_release = false;
+    const click_deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 3_000_000;
+    while ((!got_press or !got_release) and std.Io.Clock.awake.now(io).toMicroseconds() < click_deadline) {
+        if (try xclient.nextEvent(20)) |ev| {
+            const code = ev[0] & 0x7f;
+            if (code == xwl.x11.EV_BUTTON_PRESS) got_press = true;
+            if (code == xwl.x11.EV_BUTTON_RELEASE) got_release = true;
+        }
+    }
+    try std.testing.expect(got_press);
+    try std.testing.expect(got_release);
+}
+
+test "Xwayland bridges clipboard selections between Wayland and X11" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var env: TestEnv = .{};
+    try env.start(allocator, "xwl-clip");
+    defer env.stop();
+
+    const display = env.environment.get("DISPLAY") orelse return error.SkipZigTest;
+    var xclient = try TestX11Client.connect(allocator, io, display);
+    defer xclient.deinit();
+
+    var wl_client: TestClient = undefined;
+    try wl_client.connect(allocator, &env.environment);
+    defer wl_client.deinit();
+
+    const clipboard = try xclient.internAtom("CLIPBOARD");
+    const utf8_string = try xclient.internAtom("UTF8_STRING");
+    const targets_atom = try xclient.internAtom("TARGETS");
+    const out_prop = try xclient.internAtom("_TEST_CLIP");
+    const xwin = try xclient.createWindow(0, 0, 100, 100, 0x000000, false, xwl.x11.MASK_PROPERTY_CHANGE);
+
+    // 1. Wayland -> X11: open a Wayland window so it can hold wl_data_device selection
+    var wl_win: TestWindow = .{};
+    try wl_win.open(&wl_client, .{ .title = "Wayland" });
+    defer wl_win.close();
+    try wl_win.map(&wl_client, 0xff222222);
+
+    const wl = TestClient.wl;
+    const WlClip = struct {
+        io: std.Io,
+        got_offer: bool = false,
+        offer: ?wl.wl_data_offer = null,
+        has_utf8: bool = false,
+
+        fn sourceEvent(self: *@This(), _: wl.wl_data_source, event: wl.wl_data_source.Event) void {
+            switch (event) {
+                .send => |args| {
+                    defer std.Io.File.close(.{ .handle = args.fd, .flags = .{ .nonblocking = false } }, self.io);
+                    std.Io.File.writeStreamingAll(.{ .handle = args.fd, .flags = .{ .nonblocking = false } }, self.io, "hello from wayland") catch {};
+                },
+                else => {},
+            }
+        }
+        fn offerEvent(self: *@This(), _: wl.wl_data_offer, event: wl.wl_data_offer.Event) void {
+            switch (event) {
+                .offer => |args| if (std.mem.eql(u8, args.mime_type, "text/plain;charset=utf-8")) {
+                    self.has_utf8 = true;
+                },
+                else => {},
+            }
+        }
+        fn deviceEvent(self: *@This(), _: wl.wl_data_device, event: wl.wl_data_device.Event) void {
+            switch (event) {
+                .data_offer => |args| {
+                    args.id.listen(@This(), self, offerEvent);
+                },
+                .selection => |args| {
+                    self.offer = args.id;
+                    self.got_offer = args.id != null;
+                },
+                else => {},
+            }
+        }
+    };
+    var wl_clip: WlClip = .{ .io = io };
+    const data_device = wl_client.data.?.get_data_device(wl_client.seat.?);
+    defer data_device.release();
+    data_device.listen(WlClip, &wl_clip, WlClip.deviceEvent);
+    const wl_source = wl_client.data.?.create_data_source();
+    defer wl_source.destroy();
+    wl_source.listen(WlClip, &wl_clip, WlClip.sourceEvent);
+    wl_source.offer("text/plain;charset=utf-8");
+    data_device.set_selection(wl_source, 1);
+    try wl_client.conn.roundtrip();
+
+    // Give WM a moment to take X11 CLIPBOARD ownership, then request it from X11
+    io.sleep(.fromMilliseconds(100), .awake) catch {};
+    try xclient.convertSelection(xwin, clipboard, utf8_string, out_prop);
+    var got_notify = false;
+    const w2x_deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 3_000_000;
+    while (!got_notify and std.Io.Clock.awake.now(io).toMicroseconds() < w2x_deadline) {
+        try wl_client.pump();
+        if (try xclient.nextEvent(10)) |ev| {
+            if ((ev[0] & 0x7f) == xwl.x11.EV_SELECTION_NOTIFY and xwl.x11.readU32(&ev, 20) == out_prop) {
+                got_notify = true;
+            }
+        }
+    }
+    try std.testing.expect(got_notify);
+    const pasted_in_x11 = try xclient.getProperty(xwin, out_prop);
+    defer allocator.free(pasted_in_x11);
+    try std.testing.expectEqualStrings("hello from wayland", pasted_in_x11);
+
+    // 2. X11 -> Wayland: X11 client takes CLIPBOARD ownership and serves "hello from x11"
+    wl_clip.got_offer = false;
+    wl_clip.has_utf8 = false;
+    wl_clip.offer = null;
+    try xclient.setSelectionOwner(xwin, clipboard);
+
+    const x2w_deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 3_000_000;
+    while ((!wl_clip.got_offer or !wl_clip.has_utf8) and std.Io.Clock.awake.now(io).toMicroseconds() < x2w_deadline) {
+        try wl_client.pump();
+        if (try xclient.nextEvent(10)) |ev| {
+            if ((ev[0] & 0x7f) == xwl.x11.EV_SELECTION_REQUEST) {
+                const time = xwl.x11.readU32(&ev, 4);
+                const requestor = xwl.x11.readU32(&ev, 12);
+                const sel = xwl.x11.readU32(&ev, 16);
+                const target = xwl.x11.readU32(&ev, 20);
+                const prop = xwl.x11.readU32(&ev, 24);
+                if (target == targets_atom) {
+                    var atoms_data: [8]u8 = undefined;
+                    xwl.x11.writeU32(&atoms_data, 0, targets_atom);
+                    xwl.x11.writeU32(&atoms_data, 4, utf8_string);
+                    try xclient.changeProperty(requestor, prop, xwl.x11.ATOM_ATOM, 32, &atoms_data);
+                    try xclient.sendSelectionNotify(requestor, sel, target, prop, time);
+                }
+            }
+        }
+    }
+    try std.testing.expect(wl_clip.got_offer and wl_clip.has_utf8);
+
+    // Receive selection in Wayland client via pipe
+    var pipe_fds: [2]linux.fd_t = undefined;
+    try std.testing.expectEqual(linux.E.SUCCESS, linux.errno(linux.pipe2(&pipe_fds, .{ .CLOEXEC = true })));
+    defer std.Io.File.close(.{ .handle = pipe_fds[0], .flags = .{ .nonblocking = false } }, io);
+    wl_clip.offer.?.receive("text/plain;charset=utf-8", pipe_fds[1]);
+    std.Io.File.close(.{ .handle = pipe_fds[1], .flags = .{ .nonblocking = false } }, io);
+    try wl_client.conn.flush();
+
+    var received: [64]u8 = undefined;
+    var received_len: usize = 0;
+    const paste_deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 3_000_000;
+    while (std.Io.Clock.awake.now(io).toMicroseconds() < paste_deadline) {
+        if (try xclient.nextEvent(10)) |ev| {
+            if ((ev[0] & 0x7f) == xwl.x11.EV_SELECTION_REQUEST) {
+                const time = xwl.x11.readU32(&ev, 4);
+                const requestor = xwl.x11.readU32(&ev, 12);
+                const sel = xwl.x11.readU32(&ev, 16);
+                const target = xwl.x11.readU32(&ev, 20);
+                const prop = xwl.x11.readU32(&ev, 24);
+                if (target == utf8_string) {
+                    try xclient.changeProperty(requestor, prop, utf8_string, 8, "hello from x11");
+                    try xclient.sendSelectionNotify(requestor, sel, target, prop, time);
+                }
+            }
+        }
+        var pfd = [_]linux.pollfd{.{ .fd = pipe_fds[0], .events = linux.POLL.IN, .revents = 0 }};
+        const prc = linux.poll(&pfd, 1, 10);
+        if (linux.errno(prc) == .SUCCESS and prc > 0) {
+            const rrc = linux.read(pipe_fds[0], received[received_len..].ptr, received.len - received_len);
+            if (linux.errno(rrc) == .SUCCESS) {
+                if (rrc == 0) break;
+                received_len += rrc;
+            }
+        }
+    }
+    try std.testing.expectEqualStrings("hello from x11", received[0..received_len]);
 }
