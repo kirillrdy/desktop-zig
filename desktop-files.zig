@@ -2,7 +2,6 @@ const std = @import("std");
 const mainloop = @import("desktop-loop");
 const paths = @import("desktop-paths.zig");
 const testing = @import("desktop-testing.zig");
-const portal_options = @import("desktop-portal-options.zig");
 const DateTime = @import("desktop-datetime.zig").DateTime;
 const Zone = @import("desktop-datetime.zig").Zone;
 const Resources = @import("desktop-resources.zig").Resources;
@@ -14,13 +13,8 @@ pub fn open(allocator: std.mem.Allocator, io: std.Io, environ: *const std.proces
         .file, .other => true,
         .directory, .missing => false,
     };
-    const folder = try allocator.dupeSentinel(u8, if (is_file) std.fs.path.dirname(path) orelse "/" else path, 0);
-    defer allocator.free(folder);
-    const options = [_]portal_options.Dict.Entry{.{ .key = "current_folder", .value = .{ .bytes = folder[0 .. folder.len + 1] } }};
-    const dialog = try Dialog.create(allocator, io, environ, loop, resources, "Browse", "", "Files", .{ .entries = &options }, null);
-    errdefer dialog.destroy();
-    if (is_file) try dialog.initial_file.appendSlice(allocator, std.fs.path.basename(path));
-    return dialog;
+    const folder = if (is_file) std.fs.path.dirname(path) orelse "/" else path;
+    return Dialog.openBrowse(allocator, io, environ, loop, resources, folder, if (is_file) std.fs.path.basename(path) else null);
 }
 
 pub fn run(allocator: std.mem.Allocator, io: std.Io, environ: *const std.process.Environ.Map, loop: *mainloop.MainLoop, resources: *Resources, target: ?[]const u8) !void {

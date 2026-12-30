@@ -5788,15 +5788,14 @@ test "the file manager opens folders, creates, renames and trashes files" {
         dialog: *Dialog,
         fn settle(self: @This()) !void {
             const deadline = std.Io.Clock.awake.now(io).toMicroseconds() + 3_000_000;
-            while (self.dialog.pending != null and std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
-                _ = self.env.loop.iteration(false);
+            while (std.Io.Clock.awake.now(io).toMicroseconds() < deadline) {
+                while (self.env.loop.iteration(false)) {}
+                const surface = self.dialog.window.surface;
+                const drawn = self.dialog.finished or surface == null or (surface.?.configured and !surface.?.pending);
+                if (self.dialog.pending == null and drawn) return;
                 io.sleep(.fromMilliseconds(1), .awake) catch {};
             }
-            try std.testing.expect(self.dialog.pending == null);
-            for (0..30) |_| {
-                while (self.env.loop.iteration(false)) {}
-                io.sleep(.fromMilliseconds(5), .awake) catch {};
-            }
+            return error.Timeout;
         }
         fn click(self: @This(), code: u32, id: usize) !void {
             const surface = self.dialog.window.surface.?;
@@ -5814,7 +5813,7 @@ test "the file manager opens folders, creates, renames and trashes files" {
             return error.RowMissing;
         }
         fn submit(self: @This(), value: []const u8) !void {
-            try std.testing.expect(self.dialog.view.prompt_title != null);
+            try std.testing.expect(self.dialog.view.prompt_mode != .none);
             try self.dialog.ui.setValue(self.dialog.view.prompt, value);
             try self.key(0xff0d, 0);
         }
@@ -5832,9 +5831,9 @@ test "the file manager opens folders, creates, renames and trashes files" {
     try ui.click(0x110, view.rename);
     try std.testing.expectEqualStrings("notes.txt", dialog.ui.get(view.prompt).value());
     try ui.submit("Documents");
-    try std.testing.expect(view.prompt_title != null);
+    try std.testing.expect(view.prompt_mode != .none);
     try ui.submit("renamed.txt");
-    try std.testing.expect(view.prompt_title == null);
+    try std.testing.expect(view.prompt_mode == .none);
     try tmp.dir.access(io, "home/renamed.txt", .{});
     try std.testing.expectEqualStrings("renamed.txt", view.selected_name);
 

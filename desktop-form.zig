@@ -71,8 +71,8 @@ pub const Form = struct {
     painter: ?*const fn (*Form, raster.Buffer, u32) anyerror!void = null,
     scrolled: ?*const fn (?*anyopaque, f64) void = null,
     double_clicked: ?*const fn (?*anyopaque, usize) void = null,
-    /// Sees every pointer press, with its button code and the item under it, before the form does; true consumes it.
-    press: ?*const fn (?*anyopaque, u32, ?usize) bool = null,
+    /// Sees every pointer press, with its button code, the item under it and its position, before the form does; true consumes it.
+    press: ?*const fn (?*anyopaque, u32, ?usize, f64, f64) bool = null,
     reveal: ?*const fn (?*anyopaque, usize) void = null,
     focus: ?usize = null,
     hover: ?usize = null,
@@ -452,9 +452,7 @@ pub const Form = struct {
             break;
         };
         if (pressed and !self.closed and !self.window.closing and !self.window.blocked()) if (self.press) |callback| {
-            self.last_x = x;
-            self.last_y = y;
-            if (callback(self.context, code, self.hitItem(x, y))) return;
+            if (callback(self.context, code, self.hitItem(x, y), x, y)) return;
         };
         if (code == 0x110) self.pointerButton(pressed, x, y);
     }

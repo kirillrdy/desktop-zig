@@ -171,7 +171,7 @@ pub const Renderer = struct {
         for ([_][]const u8{ "/etc/fonts/fonts.conf", "/etc/fonts/conf.d/00-nixos-cache.conf" }) |config_path| {
             const config = @import("desktop-paths.zig").readFile(allocator, self.resources.io, config_path, 1 << 20) catch continue;
             defer allocator.free(config);
-            var folders = fontFolders(config);
+            var folders: FontFolders = .{ .rest = config };
             while (folders.next()) |folder| for ([_][]const u8{ "/share/fonts/", "/" }) |middle| {
                 var path: [std.fs.max_path_bytes]u8 = undefined;
                 const candidate = std.fmt.bufPrint(&path, "{s}{s}{s}{s}", .{ folder, middle, family, name }) catch continue;
@@ -884,12 +884,8 @@ const FontFolders = struct {
         return null;
     }
 };
-fn fontFolders(config: []const u8) FontFolders {
-    return .{ .rest = config };
-}
-
 test "fontconfig folders are listed without relative ones" {
-    var folders = fontFolders("<fontconfig><dir>/a/fonts</dir>\n<dir prefix=\"xdg\">fonts</dir><dir> /b </dir><dir>/c");
+    var folders: FontFolders = .{ .rest = "<fontconfig><dir>/a/fonts</dir>\n<dir prefix=\"xdg\">fonts</dir><dir> /b </dir><dir>/c" };
     try std.testing.expectEqualStrings("/a/fonts", folders.next().?);
     try std.testing.expectEqualStrings("/b", folders.next().?);
     try std.testing.expect(folders.next() == null);
